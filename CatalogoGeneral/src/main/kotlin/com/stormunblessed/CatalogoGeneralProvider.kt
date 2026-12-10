@@ -38,9 +38,9 @@ import com.lagradost.cloudstream3.utils.AppUtils.tryParseJson
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.stormunblessed.settings.CatalogoSourceFilter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.supervisorScope
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -114,27 +114,15 @@ data class GeneralCrossSource(
     @JsonProperty("dataUrl") val dataUrl: String,
 )
 
-/**
- * Playback target stored in the detail dataUrl (movies) or in each episode data
- * (series).
- *
- * load() only resolves TMDB metadata and never searches the other providers:
- * CloudStream calls load() for the home page preview (hero) row, so an eager
- * search delayed the first paint of the whole home page by several seconds. The
- * provider search runs lazily in loadLinks(), when the user presses play.
- */
 data class GeneralDeferredData(
     @JsonProperty("title") val title: String,
     @JsonProperty("year") val year: Int? = null,
     @JsonProperty("isTv") val isTv: Boolean = false,
     @JsonProperty("season") val season: Int? = null,
     @JsonProperty("episode") val episode: Int? = null,
-    // Absolute position in the show (0-based): used to find the provider episode
-    // when it lists the whole show as a single season (e.g. anime).
     @JsonProperty("index") val index: Int? = null,
 )
 
-/** TMDB season list (/tv/{id}), used to build the episode list. */
 data class GeneralSeason(
     @JsonProperty("season_number") val seasonNumber: Int? = null,
     @JsonProperty("episode_count") val episodeCount: Int? = null,
@@ -153,19 +141,8 @@ data class GeneralTvEpisode(
     @JsonProperty("runtime") val runtime: Int? = null,
 )
 
-/**
- * Catálogo General: meta provider for discovering all TMDB content in Spanish
- * Latino (es-MX). Supports search via TMDB multi-search in Spanish.
- *
- * load() only resolves TMDB metadata (and the episode list of a series): the
- * installed providers are searched lazily in loadLinks(), when the user presses
- * play. That keeps the home page fast, because the app calls load() for the
- * hero row of the home page. Playback itself is delegated to the matched
- * provider, so the sources keep working as before.
- */
 class CatalogoGeneralProvider(
     private val filter: CatalogoSourceFilter,
-    // Directory of the persisted section cache (null disables it).
     private val cacheDir: File? = null,
 ) : TmdbProvider() {
     override var name = "Catálogo General"
@@ -179,8 +156,6 @@ class CatalogoGeneralProvider(
     )
     override val hasMainPage = true
 
-    // A hung TMDB request would otherwise keep the home page on the loading
-    // spinner for the app's default 120s.
     override val getMainPageTimeoutMs: Long? = 20_000L
 
     private fun filterName(name: String): String {
@@ -191,10 +166,6 @@ class CatalogoGeneralProvider(
         return filterName(Regex("""\s*\(?\d{4}\)?\s*$""").replace(name, ""))
     }
 
-    // Other installed providers that can supply links. Meta providers (the
-    // other catalogs) are excluded so a catalog never delegates to another
-    // catalog (which would chain searches and duplicate sources), and providers
-    // blocked in the settings panel are skipped.
     private val validApis: List<MainAPI>
         get() {
             val blocked = filter.effectiveBlocked()
@@ -214,9 +185,6 @@ class CatalogoGeneralProvider(
     private data class TmdbCacheEntry(val timestamp: Long, val body: String)
     private val tmdbCache = Collections.synchronizedMap(HashMap<String, TmdbCacheEntry>())
 
-    // Section bodies are also kept on disk: on Android TV the app is killed
-    // between sessions, so an in-memory cache alone made every cold start
-    // refetch all sections (~20 requests) before the home page could paint.
     private val tmdbDiskCacheMs = 6L * 60 * 60 * 1000
 
     private fun cacheFile(key: String): File? {
@@ -237,8 +205,6 @@ class CatalogoGeneralProvider(
             val text = file.readText()
             val newline = text.indexOf('\n')
             if (newline <= 0) return null
-            // The key is stored in the file, so a hash collision can never serve
-            // another section's body.
             if (text.substring(0, newline) != key) return null
             text.substring(newline + 1)
         } catch (e: Exception) {
@@ -283,8 +249,6 @@ class CatalogoGeneralProvider(
 
     private class CandidateMatch(val api: MainAPI, val searchResponse: SearchResponse)
 
-    // Phase 1: find a matching search result. This is cheap (no detail request),
-    // so it still runs for every allowed provider in parallel.
     private suspend fun searchMatch(
         api: MainAPI,
         title: String,
@@ -298,9 +262,6 @@ class CatalogoGeneralProvider(
                 val candidates = searchResult.items.filter { it.typeOk(isTv) }
                 if (candidates.isEmpty()) return@withTimeout null
 
-                // Prefer an exact title + year match; otherwise fall back to a
-                // same-title match, since many providers report a different or no
-                // year for the same movie (e.g. new releases, regional titles).
                 val matched = candidates.firstOrNull {
                     comparableName(it.name).equals(matchName, ignoreCase = true) && it.yearOk(searchYear)
                 } ?: candidates.firstOrNull {
@@ -319,8 +280,6 @@ class CatalogoGeneralProvider(
         }
     }
 
-    // Phase 2: only the first maxLoadsForFallback candidates pay this; the rest
-    // are dropped before making a detail request.
     private suspend fun loadMatch(candidate: CandidateMatch): SearchMatch? {
         return try {
             withTimeout(providerSearchTimeoutMs) {
@@ -343,20 +302,11 @@ class CatalogoGeneralProvider(
         searchYear: Int?,
         isTv: Boolean,
     ): List<SearchMatch> {
-        // The blocked set is part of the key: a change in the settings panel must
-        // not resurrect a result cached with the previous selection.
         val key = "$isTv|$matchName|$searchYear|${filter.signature()}"
         val now = System.currentTimeMillis()
         searchCache[key]?.let { if (now - it.timestamp < searchCacheMs) return it.matches }
 
-        // All providers are hit in parallel so that the wall-clock time is the
-        // slowest provider, not the sum of all of them. The global deadline
-        // bounds the whole search (e.g. when the title matches nothing and
-        // every provider has to answer first).
         var complete = true
-        // Searches run for every allowed provider; only the first
-        // maxLoadsForFallback matches pay the expensive load(). The counter is
-        // local so concurrent loads of different titles do not share it.
         val loads = AtomicInteger(0)
         val matches = withTimeoutOrNull(findMatchesDeadlineMs) {
             validApis.amap { api ->
@@ -383,35 +333,8 @@ class CatalogoGeneralProvider(
     private val apiKey = "e6333b32409e02a4a6eba6fb7ff866bb"
     private val apiBase = "https://api.themoviedb.org/3"
 
-    // TMDB uses a different genre id space for series: "Acción" is 28 for
-    // movies but 10759 (Action & Adventure) for TV, and some movie genres
-    // (Terror, Fantasía) have no TV equivalent. A null [tvId] means the row is
-    // movies only, so no series request is made at all.
-    private data class GenreSection(
-        val id: Int,
-        val sortBy: String,
-        val minVotes: Boolean,
-        val tvId: Int? = null,
-    )
-
-    private val genreSections = mapOf(
-        "accion" to GenreSection(28, "popularity.desc", false, tvId = 10759),
-        "comedia" to GenreSection(35, "popularity.desc", false, tvId = 35),
-        "scifi" to GenreSection(878, "popularity.desc", false, tvId = 10765),
-        "fantasia" to GenreSection(14, "popularity.desc", false),
-        "horror" to GenreSection(27, "popularity.desc", false),
-        "animacion" to GenreSection(16, "popularity.desc", false, tvId = 16),
-    )
-
-    // A row shows at most this many cards: the rest of the TMDB page is dropped
-    // because the UI never scrolls that far and every card is an image to load.
     private val maxRowItems = 24
 
-    // Within-row dedupe only. CloudStream fetches every section in parallel, so a
-    // cross-row "already seen" set was filled by whichever section finished
-    // first (not by the first row of the list), which emptied rows or replaced
-    // their content with repeats nondeterministically between reloads. The same
-    // title in two different rows is fine.
     private fun rowResults(raw: List<TmdbGeneralResult>): List<TmdbGeneralResult> =
         raw.distinctBy { "${it.isTv}-${it.id ?: it.displayTitle}" }.take(maxRowItems)
 
@@ -435,10 +358,6 @@ class CatalogoGeneralProvider(
         }
     }
 
-    // Movie and series discovery are joined into one row, but both requests are
-    // fired in parallel so the row costs one round trip instead of two. The cards
-    // alternate movie/series; a plain concatenation would put 20 movies first and
-    // push the series off the first screen.
     private suspend fun <T> bothRows(
         movies: suspend () -> List<T>,
         series: suspend () -> List<T>,
@@ -448,47 +367,177 @@ class CatalogoGeneralProvider(
         interleave(movieRow.await(), seriesRow.await())
     }
 
+    private fun daysAgoIso(days: Int): String {
+        val cal = Calendar.getInstance()
+        cal.add(Calendar.DAY_OF_YEAR, -days)
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+    }
+
     override val mainPage = listOf(
-        mainPage("peliculas_populares", "Películas Populares", false),
-        mainPage("series_populares", "Series Populares", false),
-        mainPage("estrenos", "Estrenos", false),
-        mainPage("mejor", "Mejor Calificadas", false),
-        mainPage("accion", "Acción", false),
+        mainPage("estrenos_digitales", "Estrenos Digitales", false),
+        mainPage("tendencias", "Tendencias de la Semana", false),
+        mainPage("netflix", "Netflix", false),
+        mainPage("accion_scifi_fantasia", "Acción, Sci-Fi y Fantasía", false),
         mainPage("comedia", "Comedia", false),
-        mainPage("scifi", "Ciencia Ficción", false),
-        mainPage("fantasia", "Fantasía", false),
-        mainPage("horror", "Horror", false),
-        mainPage("animacion", "Animación", false),
+        mainPage("terror_suspenso", "Terror y Suspenso", false),
+        mainPage("crimen_misterio", "Crimen y Misterio", false),
+        mainPage("animacion_13", "Animación para Jóvenes y Adultos", false),
+        mainPage("espanol", "Series y Novelas en Español", false),
+        mainPage("anime_popular", "Anime Popular", false),
+        mainPage("peliculas_anime", "Películas de Anime", false),
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val horizontal = false
 
         val raw = when (request.data) {
-            "peliculas_populares" -> discoverMovies(page, "popularity.desc")
-
-            "series_populares" -> discoverSeries(page, "popularity.desc")
-
-            "estrenos" -> bothRows(
-                { discoverMovies(page, "primary_release_date.desc") },
-                { discoverSeries(page, "first_air_date.desc") },
+            "estrenos_digitales" -> tmdbDiscover(
+                "/discover/movie",
+                page,
+                mapOf(
+                    "sort_by" to "popularity.desc",
+                    "with_release_type" to "4|5",
+                    "release_date.gte" to daysAgoIso(102),
+                    "release_date.lte" to daysAgoIso(12),
+                    "vote_count.gte" to "30",
+                )
             )
 
-            "mejor" -> bothRows(
-                { discoverMovies(page, "vote_average.desc", minVotes = true) },
-                { discoverSeries(page, "vote_average.desc", minVotes = true) },
+            "tendencias" -> tmdbDiscover("/trending/all/week", page)
+                .filter { it.mediaType != "person" }
+
+            "netflix" -> bothRows(
+                {
+                    tmdbDiscover(
+                        "/discover/movie",
+                        page,
+                        mapOf(
+                            "sort_by" to "popularity.desc",
+                            "with_watch_providers" to "8",
+                            "watch_region" to "MX",
+                        )
+                    )
+                },
+                {
+                    tmdbDiscover(
+                        "/discover/tv",
+                        page,
+                        mapOf(
+                            "sort_by" to "popularity.desc",
+                            "with_watch_providers" to "8",
+                            "watch_region" to "MX",
+                        )
+                    )
+                },
             )
 
-            "accion", "comedia", "scifi", "fantasia", "horror", "animacion" -> {
-                val config = genreSections[request.data] ?: return newHomePageResponse(
-                    HomePageList(request.name, emptyList(), horizontal),
-                    hasNext = false
+            "accion_scifi_fantasia" -> tmdbDiscover(
+                "/discover/movie",
+                page,
+                mapOf(
+                    "sort_by" to "popularity.desc",
+                    "with_genres" to "28|12|878|14",
+                    "vote_average.gte" to "6.0",
+                    "vote_count.gte" to "100",
                 )
-                bothRows(
-                    { genreMovies(page, config) },
-                    { genreSeries(page, config) },
+            )
+
+            "comedia" -> tmdbDiscover(
+                "/discover/movie",
+                page,
+                mapOf(
+                    "sort_by" to "popularity.desc",
+                    "with_genres" to "35",
+                    "vote_average.gte" to "6.0",
+                    "vote_count.gte" to "100",
                 )
-            }
+            )
+
+            "terror_suspenso" -> tmdbDiscover(
+                "/discover/movie",
+                page,
+                mapOf(
+                    "sort_by" to "popularity.desc",
+                    "with_genres" to "27|53",
+                    "vote_average.gte" to "5.8",
+                    "vote_count.gte" to "80",
+                )
+            )
+
+            "crimen_misterio" -> tmdbDiscover(
+                "/discover/movie",
+                page,
+                mapOf(
+                    "sort_by" to "popularity.desc",
+                    "with_genres" to "80|9648",
+                    "vote_average.gte" to "6.0",
+                    "vote_count.gte" to "80",
+                )
+            )
+
+            "animacion_13" -> bothRows(
+                {
+                    tmdbDiscover(
+                        "/discover/movie",
+                        page,
+                        mapOf(
+                            "sort_by" to "popularity.desc",
+                            "with_genres" to "16",
+                            "with_original_language" to "en",
+                            "certification_country" to "US",
+                            "certification.gte" to "PG-13",
+                            "vote_count.gte" to "50",
+                        )
+                    )
+                },
+                {
+                    tmdbDiscover(
+                        "/discover/tv",
+                        page,
+                        mapOf(
+                            "sort_by" to "popularity.desc",
+                            "with_genres" to "16",
+                            "with_original_language" to "en",
+                            "without_genres" to "10762,10751",
+                            "vote_count.gte" to "50",
+                        )
+                    )
+                },
+            )
+
+            "espanol" -> tmdbDiscover(
+                "/discover/tv",
+                page,
+                mapOf(
+                    "sort_by" to "popularity.desc",
+                    "with_original_language" to "es",
+                    "vote_count.gte" to "30",
+                )
+            )
+
+            "anime_popular" -> tmdbDiscover(
+                "/discover/tv",
+                page,
+                mapOf(
+                    "sort_by" to "popularity.desc",
+                    "with_genres" to "16",
+                    "with_original_language" to "ja",
+                    "with_watch_providers" to "8|283",
+                    "watch_region" to "MX",
+                    "vote_count.gte" to "200",
+                )
+            )
+
+            "peliculas_anime" -> tmdbDiscover(
+                "/discover/movie",
+                page,
+                mapOf(
+                    "sort_by" to "popularity.desc",
+                    "with_genres" to "16",
+                    "with_original_language" to "ja",
+                    "vote_count.gte" to "50",
+                )
+            )
 
             else -> emptyList()
         }
@@ -521,8 +570,6 @@ class CatalogoGeneralProvider(
     override suspend fun load(url: String): LoadResponse? {
         val data = tryParseJson<CatalogoGeneralData>(url) ?: return null
 
-        // Items may carry only the title, so the TMDB id is resolved here
-        // instead of on the home page (that would be one search per row).
         var id = data.id
         var isTv = data.isTv
         if (id == null) {
@@ -545,10 +592,6 @@ class CatalogoGeneralProvider(
         val score = Score.from10(details.voteAverage)
         val tags = details.genres?.mapNotNull { it.name }
 
-        // No provider search here: load() is also called by the app for the home
-        // page hero row (3 titles per home load), and searching every installed
-        // provider delayed the first paint of the whole main page by several
-        // seconds. The search runs in loadLinks(), when the user presses play.
         return if (isTv) {
             val episodes = buildTmdbEpisodes(id, title, year, details.seasons)
             newTvSeriesLoadResponse(title, url, type, episodes = episodes) {
@@ -573,10 +616,6 @@ class CatalogoGeneralProvider(
         }
     }
 
-    /**
-     * Resolves the TMDB entry of a title without id (a row may store only the
-     * title, as the Top 10 rows do).
-     */
     private suspend fun resolveTmdbId(title: String): TmdbGeneralResult? {
         val results = try {
             parseJson<TmdbGeneralPageResult>(
@@ -589,9 +628,6 @@ class CatalogoGeneralProvider(
             emptyList()
         }
         val candidates = results.filter { it.mediaType != "person" && it.id != null }
-        // The catalog row carries the title as published by the source (e.g. the
-        // original English one), while TMDB answers with the local title, so the
-        // original title is compared too.
         val wanted = comparableName(title)
         fun matches(candidate: TmdbGeneralResult): Boolean =
             comparableName(candidate.displayTitle) == wanted ||
@@ -601,15 +637,6 @@ class CatalogoGeneralProvider(
         return candidates.firstOrNull { matches(it) } ?: candidates.firstOrNull()
     }
 
-    /**
-     * Episode list from TMDB: one request per season, fired in parallel and
-     * cached by [tmdbGet]. This keeps the series detail fast without waiting for
-     * a provider (the previous list came from the matched provider, which
-     * required a full provider search inside load()).
-     *
-     * Every episode stores a deferred target, so the provider episode is looked
-     * up only when the user plays it.
-     */
     private suspend fun buildTmdbEpisodes(
         id: Int,
         title: String,
@@ -686,8 +713,6 @@ class CatalogoGeneralProvider(
         }
 
         suspend fun play(sources: List<GeneralCrossSource>): Boolean {
-            // Sources blocked in the settings panel are skipped here too, so a
-            // detail page opened before the change stops using them.
             val allowed = sources.filter { filter.isAllowed(it.apiName) }
             allowed.amap { source ->
                 getApiFromNameNull(source.apiName)?.let {
@@ -702,12 +727,9 @@ class CatalogoGeneralProvider(
             return linksFound
         }
 
-        // Normal path: the detail only stored the title, so the providers are
-        // searched now (cached per title for a few minutes).
         tryParseJson<GeneralDeferredData>(data)?.let { deferred ->
             return play(resolveSources(deferred))
         }
-        // Compatibility with payloads built by older versions.
         tryParseJson<GeneralCrossMetaData>(data)?.let { metaData ->
             if (!metaData.isSuccess) return false
             return play(metaData.sources.orEmpty())
@@ -718,11 +740,6 @@ class CatalogoGeneralProvider(
         return false
     }
 
-    /**
-     * Searches the installed providers for a deferred title and returns the
-     * per-provider playback payloads. This is the expensive step that used to
-     * run inside load(); now it only runs when the user presses play.
-     */
     private suspend fun resolveSources(deferred: GeneralDeferredData): List<GeneralCrossSource> {
         val matches = findMatches(
             deferred.title,
@@ -743,8 +760,6 @@ class CatalogoGeneralProvider(
         val absolute = deferred.index
         return matches.mapNotNull { match ->
             val series = match.loaded as? TvSeriesLoadResponse ?: return@mapNotNull null
-            // Exact season/episode first; providers that list the whole show as
-            // one season (anime, telenovelas) are matched by absolute position.
             val exact = if (season != null && episode != null) {
                 series.episodes.firstOrNull { it.season == season && it.episode == episode }
             } else {
@@ -759,11 +774,6 @@ class CatalogoGeneralProvider(
         }
     }
 
-    /**
-     * The app shows a generic "No links found" when nothing plays, so explain the
-     * otherwise invisible cause: no provider has the title, or every source for
-     * it is blocked in the settings panel.
-     */
     private fun notifyNoSources(blockedSources: Int, totalSources: Int) {
         val message = when {
             totalSources <= 0 -> "$name: no se encontraron fuentes en tus proveedores."
@@ -794,77 +804,22 @@ class CatalogoGeneralProvider(
             },
         ).text
         tmdbCache[key] = TmdbCacheEntry(now, body)
-        // Only page 1 is persisted: that is what the home page shows, and it
-        // keeps the cache to a few dozen small files.
         val page = params["page"]
         if (page == null || page == "1") writeCacheFile(key, body)
         return body
     }
 
-    private suspend fun discoverMovies(
+    private suspend fun tmdbDiscover(
+        path: String,
         page: Int,
-        sortBy: String,
-        recent: Boolean = false,
-        minVotes: Boolean = false,
+        extraParams: Map<String, String> = emptyMap(),
     ): List<TmdbGeneralResult> {
         return parseJson<TmdbGeneralPageResult>(
             tmdbGet(
-                "/discover/movie",
+                path,
                 buildMap {
                     put("page", "$page")
-                    put("sort_by", sortBy)
-                    if (recent) put("primary_release_date.gte", "${currentYear()}-01-01")
-                    put("vote_count.gte", if (minVotes) "200" else "50")
-                }
-            )
-        ).results ?: emptyList()
-    }
-
-    private suspend fun discoverSeries(
-        page: Int,
-        sortBy: String,
-        recent: Boolean = false,
-        minVotes: Boolean = false,
-    ): List<TmdbGeneralResult> {
-        return parseJson<TmdbGeneralPageResult>(
-            tmdbGet(
-                "/discover/tv",
-                buildMap {
-                    put("page", "$page")
-                    put("sort_by", sortBy)
-                    if (recent) put("first_air_date.gte", "${currentYear()}-01-01")
-                    put("vote_count.gte", if (minVotes) "100" else "20")
-                }
-            )
-        ).results ?: emptyList()
-    }
-
-    private suspend fun genreMovies(page: Int, config: GenreSection): List<TmdbGeneralResult> {
-        return parseJson<TmdbGeneralPageResult>(
-            tmdbGet(
-                "/discover/movie",
-                buildMap {
-                    put("page", "$page")
-                    put("sort_by", config.sortBy)
-                    put("with_genres", "${config.id}")
-                    put("vote_count.gte", if (config.minVotes) "200" else "50")
-                }
-            )
-        ).results ?: emptyList()
-    }
-
-    private suspend fun genreSeries(page: Int, config: GenreSection): List<TmdbGeneralResult> {
-        // Rows without a TV equivalent are movies only: one request less and no
-        // empty series query.
-        val genreId = config.tvId ?: return emptyList()
-        return parseJson<TmdbGeneralPageResult>(
-            tmdbGet(
-                "/discover/tv",
-                buildMap {
-                    put("page", "$page")
-                    put("sort_by", config.sortBy)
-                    put("with_genres", "$genreId")
-                    put("vote_count.gte", if (config.minVotes) "100" else "20")
+                    putAll(extraParams)
                 }
             )
         ).results ?: emptyList()
@@ -903,9 +858,5 @@ class CatalogoGeneralProvider(
     private fun getImageUrl(link: String?, size: String = "w342"): String? {
         link ?: return null
         return if (link.startsWith("/")) "https://image.tmdb.org/t/p/$size$link" else link
-    }
-
-    private fun currentYear(): Int {
-        return Calendar.getInstance().get(Calendar.YEAR)
     }
 }
