@@ -1,0 +1,8 @@
+{
+  "name": "Mi Catálogo",
+  "description": "Catálogo General personalizado",
+  "manifestVersion": 1,
+  "pluginLists": [
+    "https://raw.githubusercontent.com/GeorgeBAF/storm-ext/builds/plugins.json"
+  ]
+}
