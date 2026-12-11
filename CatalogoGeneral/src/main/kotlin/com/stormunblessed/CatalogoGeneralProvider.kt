@@ -398,10 +398,8 @@ class CatalogoGeneralProvider(
                 mapOf(
                     "sort_by" to "popularity.desc",
                     "with_release_type" to "4|5",
-                    "watch_region" to "MX",
-                    "with_watch_monetization_types" to "flatrate|rent|buy",
-                    "release_date.gte" to daysAgoIso(120),
-                    "release_date.lte" to daysAgoIso(25),
+                    "release_date.gte" to daysAgoIso(102),
+                    "release_date.lte" to daysAgoIso(12),
                     "vote_count.gte" to "30",
                 )
             )
