@@ -398,14 +398,42 @@ class CatalogoGeneralProvider(
                 mapOf(
                     "sort_by" to "popularity.desc",
                     "with_release_type" to "4|5",
-                    "release_date.gte" to daysAgoIso(102),
-                    "release_date.lte" to daysAgoIso(12),
+                    "watch_region" to "MX",
+                    "with_watch_monetization_types" to "flatrate|rent|buy",
+                    "release_date.gte" to daysAgoIso(120),
+                    "release_date.lte" to daysAgoIso(25),
                     "vote_count.gte" to "30",
                 )
             )
 
-            "tendencias" -> tmdbDiscover("/trending/all/week", page)
-                .filter { it.mediaType != "person" }
+            "tendencias" -> bothRows(
+                {
+                    tmdbDiscover(
+                        "/discover/movie",
+                        page,
+                        mapOf(
+                            "sort_by" to "popularity.desc",
+                            "watch_region" to "MX",
+                            "with_watch_monetization_types" to "flatrate|rent|buy",
+                            "release_date.lte" to daysAgoIso(21),
+                            "vote_count.gte" to "50",
+                        )
+                    )
+                },
+                {
+                    tmdbDiscover(
+                        "/discover/tv",
+                        page,
+                        mapOf(
+                            "sort_by" to "popularity.desc",
+                            "watch_region" to "MX",
+                            "with_watch_monetization_types" to "flatrate",
+                            "first_air_date.lte" to daysAgoIso(1),
+                            "vote_count.gte" to "30",
+                        )
+                    )
+                },
+            )
 
             "netflix" -> bothRows(
                 {
