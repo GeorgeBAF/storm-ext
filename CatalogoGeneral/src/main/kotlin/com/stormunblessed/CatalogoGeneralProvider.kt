@@ -377,6 +377,7 @@ class CatalogoGeneralProvider(
         mainPage("estrenos_digitales", "Estrenos Digitales", false),
         mainPage("tendencias", "Tendencias de la Semana", false),
         mainPage("netflix", "Netflix", false),
+        mainPage("mejor_calificadas", "Mejor Calificadas", false),
         mainPage("accion_scifi_fantasia", "Acción, Sci-Fi y Fantasía", false),
         mainPage("comedia", "Comedia", false),
         mainPage("terror_suspenso", "Terror y Suspenso", false),
@@ -426,6 +427,29 @@ class CatalogoGeneralProvider(
                             "sort_by" to "popularity.desc",
                             "with_watch_providers" to "8",
                             "watch_region" to "MX",
+                        )
+                    )
+                },
+            )
+            
+            "mejor_calificadas" -> bothRows(
+                {
+                    tmdbDiscover(
+                        "/discover/movie",
+                        page,
+                        mapOf(
+                            "sort_by" to "vote_average.desc",
+                            "vote_count.gte" to "300",
+                        )
+                    )
+                },
+                {
+                    tmdbDiscover(
+                        "/discover/tv",
+                        page,
+                        mapOf(
+                            "sort_by" to "vote_average.desc",
+                            "vote_count.gte" to "150",
                         )
                     )
                 },
