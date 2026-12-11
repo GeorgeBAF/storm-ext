@@ -752,24 +752,16 @@ class CatalogoGeneralProvider(
         }.getOrNull()
     }
 
-    private val latinoRegex = Regex(
-        """\b(latino|lat|es-mx|es-419|doblado|doblada)\b""",
-        RegexOption.IGNORE_CASE,
-    )
-    private val nonLatinoRegex = Regex(
-        """\b(sub|subtitulado|subtitulada|subbed|vose|castellano|espa[ñn]a|es-es|ingles|ingl[eé]s|english|eng)\b""",
-        RegexOption.IGNORE_CASE,
-    )
-
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val collected = Collections.synchronizedList(mutableListOf<ExtractorLink>())
-        val collectCallback: (ExtractorLink) -> Unit = { link ->
-            collected.add(link)
+        var linksFound = false
+        val wrappedCallback: (ExtractorLink) -> Unit = { link ->
+            linksFound = true
+            callback(link)
         }
 
         suspend fun play(sources: List<GeneralCrossSource>): Boolean {
@@ -777,41 +769,14 @@ class CatalogoGeneralProvider(
             allowed.amap { source ->
                 getApiFromNameNull(source.apiName)?.let {
                     try {
-                        it.loadLinks(source.dataUrl, isCasting, subtitleCallback, collectCallback)
+                        it.loadLinks(source.dataUrl, isCasting, subtitleCallback, wrappedCallback)
                     } catch (e: Exception) {
                         logError(e)
                     }
                 }
             }
-
-            if (collected.isEmpty()) {
-                notifyNoSources(sources.size - allowed.size, sources.size)
-                return false
-            }
-
-            val latino = mutableListOf<ExtractorLink>()
-            val neutral = mutableListOf<ExtractorLink>()
-            val nonLatino = mutableListOf<ExtractorLink>()
-
-            for (link in collected) {
-                val label = "${link.name} ${link.source}"
-                val isLatino = latinoRegex.containsMatchIn(label)
-                val isNonLatino = nonLatinoRegex.containsMatchIn(label)
-                when {
-                    isLatino -> latino.add(link)
-                    isNonLatino -> nonLatino.add(link)
-                    else -> neutral.add(link)
-                }
-            }
-
-            val finalLinks = when {
-                latino.isNotEmpty() -> latino + neutral
-                neutral.isNotEmpty() -> neutral
-                else -> nonLatino
-            }
-
-            finalLinks.forEach { callback(it) }
-            return true
+            if (!linksFound) notifyNoSources(sources.size - allowed.size, sources.size)
+            return linksFound
         }
 
         tryParseJson<GeneralDeferredData>(data)?.let { deferred ->
