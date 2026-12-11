@@ -400,6 +400,7 @@ class CatalogoGeneralProvider(
                     "with_release_type" to "4|5",
                     "release_date.gte" to daysAgoIso(102),
                     "release_date.lte" to daysAgoIso(12),
+                    "primary_release_date.gte" to daysAgoIso(540),
                     "vote_count.gte" to "30",
                 )
             )
