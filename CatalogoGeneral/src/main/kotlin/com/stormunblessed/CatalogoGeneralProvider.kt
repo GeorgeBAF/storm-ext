@@ -373,19 +373,39 @@ class CatalogoGeneralProvider(
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
     }
 
+    private fun weeklyPage(page: Int, maxCycles: Int = 5): Int {
+        val weekOfYear = Calendar.getInstance().get(Calendar.WEEK_OF_YEAR)
+        val offset = weekOfYear % maxCycles
+        return page + offset
+    }
+
+    private suspend fun tmdbDiscoverWeekly(
+        path: String,
+        page: Int,
+        extraParams: Map<String, String> = emptyMap(),
+        maxCycles: Int = 5,
+    ): List<TmdbGeneralResult> {
+        val rotatedPage = weeklyPage(page, maxCycles)
+        val results = tmdbDiscover(path, rotatedPage, extraParams, cacheOnDisk = page == 1)
+        if (results.isEmpty() && rotatedPage != page) {
+            return tmdbDiscover(path, page, extraParams, cacheOnDisk = page == 1)
+        }
+        return results
+    }
+
     override val mainPage = listOf(
         mainPage("estrenos_digitales", "Estrenos Digitales", false),
         mainPage("tendencias", "Tendencias de la Semana", false),
-        mainPage("netflix", "Netflix", false),
-        mainPage("mejor_calificadas", "Mejor Calificadas", false),
-        mainPage("accion_scifi_fantasia", "Acción, Sci-Fi y Fantasía", false),
-        mainPage("comedia", "Comedia", false),
-        mainPage("terror_suspenso", "Terror y Suspenso", false),
-        mainPage("crimen_misterio", "Crimen y Misterio", false),
-        mainPage("animacion_13", "Animación para Jóvenes y Adultos", false),
-        mainPage("espanol", "Series y Novelas en Español", false),
-        mainPage("anime_popular", "Anime Popular", false),
-        mainPage("peliculas_anime", "Películas de Anime", false),
+        mainPage("accion_r", "Acción Sin Censura", false),
+        mainPage("thrillers_curados", "Thrillers y Giros Mentales", false),
+        mainPage("scifi_oscuro", "Sci-Fi Oscuro y Distopías", false),
+        mainPage("terror_r", "Terror de Verdad", false),
+        mainPage("crimen_curado", "Mafia, Crimen y Bajo Mundo", false),
+        mainPage("comedia_r_curada", "Comedia Negra y +18", false),
+        mainPage("series_adictivas", "Series Adictivas", false),
+        mainPage("joyas_ocultas_curadas", "Joyas Ocultas", false),
+        mainPage("animacion_adulta", "Animación Adulta", false),
+        mainPage("anime_seinen", "Anime de Acción y Seinen", false),
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
@@ -401,6 +421,7 @@ class CatalogoGeneralProvider(
                     "release_date.gte" to daysAgoIso(102),
                     "release_date.lte" to daysAgoIso(12),
                     "primary_release_date.gte" to daysAgoIso(540),
+                    "without_genres" to "10751",
                     "vote_count.gte" to "30",
                 )
             )
@@ -415,6 +436,7 @@ class CatalogoGeneralProvider(
                             "watch_region" to "MX",
                             "with_watch_monetization_types" to "flatrate|rent|buy",
                             "release_date.lte" to daysAgoIso(21),
+                            "without_genres" to "10751",
                             "vote_count.gte" to "50",
                         )
                     )
@@ -428,105 +450,118 @@ class CatalogoGeneralProvider(
                             "watch_region" to "MX",
                             "with_watch_monetization_types" to "flatrate",
                             "first_air_date.lte" to daysAgoIso(1),
+                            "without_genres" to "10751,10762",
                             "vote_count.gte" to "30",
                         )
                     )
                 },
             )
 
-            "netflix" -> bothRows(
-                {
-                    tmdbDiscover(
-                        "/discover/movie",
-                        page,
-                        mapOf(
-                            "sort_by" to "popularity.desc",
-                            "with_watch_providers" to "8",
-                            "watch_region" to "MX",
-                        )
-                    )
-                },
-                {
-                    tmdbDiscover(
-                        "/discover/tv",
-                        page,
-                        mapOf(
-                            "sort_by" to "popularity.desc",
-                            "with_watch_providers" to "8",
-                            "watch_region" to "MX",
-                        )
-                    )
-                },
-            )
-            
-            "mejor_calificadas" -> bothRows(
-                {
-                    tmdbDiscover(
-                        "/discover/movie",
-                        page,
-                        mapOf(
-                            "sort_by" to "vote_average.desc",
-                            "vote_count.gte" to "300",
-                        )
-                    )
-                },
-                {
-                    tmdbDiscover(
-                        "/discover/tv",
-                        page,
-                        mapOf(
-                            "sort_by" to "vote_average.desc",
-                            "vote_count.gte" to "150",
-                        )
-                    )
-                },
-            )
-
-            "accion_scifi_fantasia" -> tmdbDiscover(
+            "accion_r" -> tmdbDiscover(
                 "/discover/movie",
                 page,
                 mapOf(
                     "sort_by" to "popularity.desc",
-                    "with_genres" to "28|12|878|14",
-                    "vote_average.gte" to "6.0",
-                    "vote_count.gte" to "100",
+                    "with_genres" to "28",
+                    "without_genres" to "10751",
+                    "certification_country" to "US",
+                    "certification" to "R",
+                    "vote_average.gte" to "6.2",
+                    "vote_count.gte" to "200",
                 )
             )
 
-            "comedia" -> tmdbDiscover(
+            "thrillers_curados" -> tmdbDiscoverWeekly(
+                "/discover/movie",
+                page,
+                mapOf(
+                    "sort_by" to "vote_average.desc",
+                    "with_genres" to "53,9648",
+                    "without_genres" to "35,10751",
+                    "vote_average.gte" to "6.7",
+                    "vote_count.gte" to "400",
+                )
+            )
+
+            "scifi_oscuro" -> tmdbDiscover(
                 "/discover/movie",
                 page,
                 mapOf(
                     "sort_by" to "popularity.desc",
+                    "with_genres" to "878",
+                    "without_genres" to "10751,35,10749",
+                    "vote_average.gte" to "6.3",
+                    "vote_count.gte" to "200",
+                )
+            )
+
+            "terror_r" -> tmdbDiscover(
+                "/discover/movie",
+                page,
+                mapOf(
+                    "sort_by" to "popularity.desc",
+                    "with_genres" to "27",
+                    "without_genres" to "10751",
+                    "certification_country" to "US",
+                    "certification" to "R",
+                    "vote_average.gte" to "6.1",
+                    "vote_count.gte" to "250",
+                )
+            )
+
+            "crimen_curado" -> tmdbDiscoverWeekly(
+                "/discover/movie",
+                page,
+                mapOf(
+                    "sort_by" to "vote_average.desc",
+                    "with_genres" to "80,18",
+                    "without_genres" to "35,10751",
+                    "vote_average.gte" to "6.8",
+                    "vote_count.gte" to "500",
+                )
+            )
+
+            "comedia_r_curada" -> tmdbDiscoverWeekly(
+                "/discover/movie",
+                page,
+                mapOf(
+                    "sort_by" to "vote_average.desc",
                     "with_genres" to "35",
-                    "vote_average.gte" to "6.0",
-                    "vote_count.gte" to "100",
+                    "without_genres" to "10751,10749",
+                    "certification_country" to "US",
+                    "certification" to "R",
+                    "vote_average.gte" to "6.2",
+                    "vote_count.gte" to "400",
                 )
             )
 
-            "terror_suspenso" -> tmdbDiscover(
-                "/discover/movie",
+            "series_adictivas" -> tmdbDiscover(
+                "/discover/tv",
                 page,
                 mapOf(
                     "sort_by" to "popularity.desc",
-                    "with_genres" to "27|53",
-                    "vote_average.gte" to "5.8",
-                    "vote_count.gte" to "80",
+                    "with_genres" to "18|80|10765|10759",
+                    "without_genres" to "10762,10766,10751",
+                    "watch_region" to "MX",
+                    "with_watch_providers" to "8|119|1899|350",
+                    "vote_average.gte" to "7.5",
+                    "vote_count.gte" to "300",
                 )
             )
 
-            "crimen_misterio" -> tmdbDiscover(
+            "joyas_ocultas_curadas" -> tmdbDiscoverWeekly(
                 "/discover/movie",
                 page,
                 mapOf(
-                    "sort_by" to "popularity.desc",
-                    "with_genres" to "80|9648",
-                    "vote_average.gte" to "6.0",
-                    "vote_count.gte" to "80",
+                    "sort_by" to "vote_average.desc",
+                    "without_genres" to "10751,16,99",
+                    "vote_average.gte" to "7.3",
+                    "vote_count.gte" to "250",
+                    "vote_count.lte" to "2500",
                 )
             )
 
-            "animacion_13" -> bothRows(
+            "animacion_adulta" -> bothRows(
                 {
                     tmdbDiscover(
                         "/discover/movie",
@@ -535,8 +570,9 @@ class CatalogoGeneralProvider(
                             "sort_by" to "popularity.desc",
                             "with_genres" to "16",
                             "with_original_language" to "en",
+                            "without_genres" to "10751",
                             "certification_country" to "US",
-                            "certification.gte" to "PG-13",
+                            "certification" to "R",
                             "vote_count.gte" to "50",
                         )
                     )
@@ -556,37 +592,18 @@ class CatalogoGeneralProvider(
                 },
             )
 
-            "espanol" -> tmdbDiscover(
-                "/discover/tv",
-                page,
-                mapOf(
-                    "sort_by" to "popularity.desc",
-                    "with_original_language" to "es",
-                    "vote_count.gte" to "30",
-                )
-            )
-
-            "anime_popular" -> tmdbDiscover(
+            "anime_seinen" -> tmdbDiscover(
                 "/discover/tv",
                 page,
                 mapOf(
                     "sort_by" to "popularity.desc",
                     "with_genres" to "16",
                     "with_original_language" to "ja",
-                    "with_watch_providers" to "8|283",
+                    "without_genres" to "10762",
                     "watch_region" to "MX",
+                    "with_watch_providers" to "8|283",
+                    "vote_average.gte" to "7.2",
                     "vote_count.gte" to "200",
-                )
-            )
-
-            "peliculas_anime" -> tmdbDiscover(
-                "/discover/movie",
-                page,
-                mapOf(
-                    "sort_by" to "popularity.desc",
-                    "with_genres" to "16",
-                    "with_original_language" to "ja",
-                    "vote_count.gte" to "50",
                 )
             )
 
@@ -790,6 +807,7 @@ class CatalogoGeneralProvider(
         }
         return false
     }
+
     private suspend fun resolveSources(deferred: GeneralDeferredData): List<GeneralCrossSource> {
         val matches = findMatches(
             deferred.title,
@@ -836,7 +854,11 @@ class CatalogoGeneralProvider(
         }
     }
 
-    private suspend fun tmdbGet(path: String, params: Map<String, String> = emptyMap()): String {
+    private suspend fun tmdbGet(
+        path: String,
+        params: Map<String, String> = emptyMap(),
+        cacheOnDisk: Boolean = params["page"].let { it == null || it == "1" },
+    ): String {
         val key = "$path${params.toSortedMap()}"
         val now = System.currentTimeMillis()
         tmdbCache[key]?.let { if (now - it.timestamp < tmdbCacheMs) return it.body }
@@ -854,8 +876,7 @@ class CatalogoGeneralProvider(
             },
         ).text
         tmdbCache[key] = TmdbCacheEntry(now, body)
-        val page = params["page"]
-        if (page == null || page == "1") writeCacheFile(key, body)
+        if (cacheOnDisk) writeCacheFile(key, body)
         return body
     }
 
@@ -863,6 +884,7 @@ class CatalogoGeneralProvider(
         path: String,
         page: Int,
         extraParams: Map<String, String> = emptyMap(),
+        cacheOnDisk: Boolean = page == 1,
     ): List<TmdbGeneralResult> {
         return parseJson<TmdbGeneralPageResult>(
             tmdbGet(
@@ -870,7 +892,8 @@ class CatalogoGeneralProvider(
                 buildMap {
                     put("page", "$page")
                     putAll(extraParams)
-                }
+                },
+                cacheOnDisk = cacheOnDisk,
             )
         ).results ?: emptyList()
     }
