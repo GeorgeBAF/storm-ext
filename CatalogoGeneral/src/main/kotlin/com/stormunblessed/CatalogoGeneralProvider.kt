@@ -416,11 +416,12 @@ class CatalogoGeneralProvider(
         mainPage("series_adictivas", "Series Adictivas", false),
         mainPage("accion_r", "Acción Sin Censura", false),
         mainPage("scifi_oscuro", "Sci-Fi Oscuro y Distopías", false),
+        mainPage("aventura_fantasia", "Aventura y Fantasía", false),
         mainPage("guerreros", "Guerreros, Épicas y Guerras", false),
         mainPage("thrillers_curados", "Thrillers y Giros Mentales", false),
         mainPage("terror_r", "Terror", false),
         mainPage("crimen_curado", "Mafia, Crimen y Bajo Mundo", false),
-        mainPage("comedia_r_curada", "Comedia Negra y +18", false),
+        mainPage("comedia_r_curada", "Comedia", false),
         mainPage("hechos_reales", "Basado en Hechos Reales", false),
         mainPage("animacion_adulta", "Animación Adulta", false),
         mainPage("anime_seinen", "Anime de Acción y Seinen", false),
@@ -598,6 +599,46 @@ class CatalogoGeneralProvider(
                 )
             }
 
+            "aventura_fantasia" -> if (evenDay) {
+                tmdbDiscoverDaily(
+                    "/discover/movie",
+                    page,
+                    key,
+                    mapOf(
+                        "sort_by" to "popularity.desc",
+                        "with_genres" to "12|14",
+                        "without_genres" to "10751,16",
+                        "certification_country" to "US",
+                        "certification.gte" to "PG-13",
+                        "certification.lte" to "R",
+                        "primary_release_date.gte" to daysAgoIso(2190),
+                        "primary_release_date.lte" to daysAgoIso(45),
+                        "vote_average.gte" to "6.2",
+                        "vote_count.gte" to "150",
+                    ),
+                    maxCycles = 4,
+                )
+            } else {
+                tmdbDiscoverDaily(
+                    "/discover/movie",
+                    page,
+                    key,
+                    mapOf(
+                        "sort_by" to "vote_average.desc",
+                        "with_genres" to "12|14",
+                        "without_genres" to "10751,16",
+                        "certification_country" to "US",
+                        "certification.gte" to "PG-13",
+                        "certification.lte" to "R",
+                        "primary_release_date.gte" to "1980-01-01",
+                        "primary_release_date.lte" to daysAgoIso(2190),
+                        "vote_average.gte" to "6.5",
+                        "vote_count.gte" to "400",
+                    ),
+                    maxCycles = 8,
+                )
+            }
+            
             "guerreros" -> tmdbDiscoverDaily(
                 "/discover/movie",
                 page,
@@ -692,7 +733,8 @@ class CatalogoGeneralProvider(
                     "with_genres" to "35",
                     "without_genres" to "10751,10749",
                     "certification_country" to "US",
-                    "certification" to "R",
+                    "certification.gte" to "PG-13",
+                    "certification.lte" to "R",
                     "primary_release_date.lte" to daysAgoIso(60),
                     "vote_average.gte" to "6.2",
                     "vote_count.gte" to "400",
@@ -728,6 +770,7 @@ class CatalogoGeneralProvider(
                             "without_genres" to "10751",
                             "certification_country" to "US",
                             "certification" to "R",
+                            "primary_release_date.lte" to daysAgoIso(60),
                             "vote_count.gte" to if (evenDay) "50" else "150",
                         ),
                         maxCycles = if (evenDay) 3 else 5,
