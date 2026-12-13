@@ -396,14 +396,16 @@ class CatalogoGeneralProvider(
     override val mainPage = listOf(
         mainPage("estrenos_digitales", "Estrenos Digitales", false),
         mainPage("tendencias", "Tendencias de la Semana", false),
+        mainPage("mejor_calificadas_curadas", "Mejores Puntuadas", false),
+        mainPage("series_adictivas", "Series Adictivas", false),
         mainPage("accion_r", "Acción Sin Censura", false),
-        mainPage("thrillers_curados", "Thrillers y Giros Mentales", false),
         mainPage("scifi_oscuro", "Sci-Fi Oscuro y Distopías", false),
-        mainPage("terror_r", "Terror de Verdad", false),
+        mainPage("guerreros", "Guerreros, Épicas y Guerras", false),
+        mainPage("thrillers_curados", "Thrillers y Giros Mentales", false),
+        mainPage("terror_r", "Terror", false),
         mainPage("crimen_curado", "Mafia, Crimen y Bajo Mundo", false),
         mainPage("comedia_r_curada", "Comedia Negra y +18", false),
-        mainPage("series_adictivas", "Series Adictivas", false),
-        mainPage("joyas_ocultas_curadas", "Joyas Ocultas", false),
+        mainPage("hechos_reales", "Basado en Hechos Reales", false),
         mainPage("animacion_adulta", "Animación Adulta", false),
         mainPage("anime_seinen", "Anime de Acción y Seinen", false),
     )
@@ -457,6 +459,32 @@ class CatalogoGeneralProvider(
                 },
             )
 
+            "mejor_calificadas_curadas" -> tmdbDiscoverWeekly(
+                "/discover/movie",
+                page,
+                mapOf(
+                    "sort_by" to "vote_average.desc",
+                    "primary_release_date.lte" to daysAgoIso(60),
+                    "without_genres" to "10751,16,99",
+                    "vote_average.gte" to "7.5",
+                    "vote_count.gte" to "1500",
+                )
+            )
+
+            "series_adictivas" -> tmdbDiscover(
+                "/discover/tv",
+                page,
+                mapOf(
+                    "sort_by" to "popularity.desc",
+                    "with_genres" to "18|80|10765|10759",
+                    "without_genres" to "10762,10766,10751",
+                    "watch_region" to "MX",
+                    "with_watch_providers" to "8|119|1899|350",
+                    "vote_average.gte" to "7.5",
+                    "vote_count.gte" to "300",
+                )
+            )
+
             "accion_r" -> tmdbDiscover(
                 "/discover/movie",
                 page,
@@ -471,18 +499,6 @@ class CatalogoGeneralProvider(
                 )
             )
 
-            "thrillers_curados" -> tmdbDiscoverWeekly(
-                "/discover/movie",
-                page,
-                mapOf(
-                    "sort_by" to "vote_average.desc",
-                    "with_genres" to "53,9648",
-                    "without_genres" to "35,10751",
-                    "vote_average.gte" to "6.7",
-                    "vote_count.gte" to "400",
-                )
-            )
-
             "scifi_oscuro" -> tmdbDiscover(
                 "/discover/movie",
                 page,
@@ -492,6 +508,33 @@ class CatalogoGeneralProvider(
                     "without_genres" to "10751,35,10749",
                     "vote_average.gte" to "6.3",
                     "vote_count.gte" to "200",
+                )
+            )
+
+            "guerreros" -> tmdbDiscoverWeekly(
+                "/discover/movie",
+                page,
+                mapOf(
+                    "sort_by" to "vote_average.desc",
+                    "with_genres" to "10752|36",
+                    "without_genres" to "10751,99,35",
+                    "certification_country" to "US",
+                    "certification" to "R",
+                    "primary_release_date.lte" to daysAgoIso(60),
+                    "vote_average.gte" to "6.5",
+                    "vote_count.gte" to "300",
+                )
+            )
+
+            "thrillers_curados" -> tmdbDiscoverWeekly(
+                "/discover/movie",
+                page,
+                mapOf(
+                    "sort_by" to "vote_average.desc",
+                    "with_genres" to "53,9648",
+                    "without_genres" to "35,10751",
+                    "vote_average.gte" to "6.7",
+                    "vote_count.gte" to "400",
                 )
             )
 
@@ -535,29 +578,16 @@ class CatalogoGeneralProvider(
                 )
             )
 
-            "series_adictivas" -> tmdbDiscover(
-                "/discover/tv",
-                page,
-                mapOf(
-                    "sort_by" to "popularity.desc",
-                    "with_genres" to "18|80|10765|10759",
-                    "without_genres" to "10762,10766,10751",
-                    "watch_region" to "MX",
-                    "with_watch_providers" to "8|119|1899|350",
-                    "vote_average.gte" to "7.5",
-                    "vote_count.gte" to "300",
-                )
-            )
-
-            "joyas_ocultas_curadas" -> tmdbDiscoverWeekly(
+            "hechos_reales" -> tmdbDiscoverWeekly(
                 "/discover/movie",
                 page,
                 mapOf(
                     "sort_by" to "vote_average.desc",
+                    "with_keywords" to "9672",
                     "without_genres" to "10751,16,99",
-                    "vote_average.gte" to "7.3",
-                    "vote_count.gte" to "250",
-                    "vote_count.lte" to "2500",
+                    "primary_release_date.lte" to daysAgoIso(60),
+                    "vote_average.gte" to "6.8",
+                    "vote_count.gte" to "300",
                 )
             )
 
