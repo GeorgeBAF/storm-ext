@@ -53,6 +53,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Collections
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
@@ -712,17 +713,17 @@ class CatalogoGeneralProvider(
     }
 
     private fun slotSeed(): Int {
-        val cal = Calendar.getInstance()
-        val day = cal.get(Calendar.YEAR) * 1000 + cal.get(Calendar.DAY_OF_YEAR)
-        val half = if (cal.get(Calendar.HOUR_OF_DAY) >= 12) 1 else 0
-        return day * 2 + half
+        val now = System.currentTimeMillis()
+        val localMs = now + TimeZone.getDefault().getOffset(now)
+        return (localMs / (8L * 60 * 60 * 1000)).toInt()
     }
 
-    private fun rowMode(rowKey: String): Int = positiveMod(slotSeed() + rowKey.hashCode(), 3)
+    private fun isRecentMode(rowKey: String): Boolean =
+        positiveMod(slotSeed() + rowKey.hashCode(), 2) == 0
 
     private fun rotatedPage(page: Int, rowKey: String, maxCycles: Int = 8): Int {
         if (maxCycles <= 1) return page
-        val offset = positiveMod(slotSeed() + rowKey.hashCode(), maxCycles)
+        val offset = positiveMod((slotSeed() / 2) + rowKey.hashCode(), maxCycles)
         return page + offset
     }
 
@@ -885,6 +886,7 @@ class CatalogoGeneralProvider(
         mainPage("crimen_curado", "Mafia, Crimen y Bajo Mundo", false),
         mainPage("comedia_r_curada", "Comedia", false),
         mainPage("hechos_reales", "Basado en Hechos Reales", false),
+        mainPage("joyas_ocultas", "Joyas Ocultas", false),
         mainPage("animacion_adulta", "Animación Adulta", false),
         mainPage("anime_seinen", "Anime de Acción y Seinen", false),
     )
@@ -892,7 +894,7 @@ class CatalogoGeneralProvider(
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val horizontal = false
         val key = request.data
-        val mode = rowMode(key)
+        val recentMode = isRecentMode(key)
         var rowTitle = request.name
 
         val raw = when (key) {
@@ -941,7 +943,7 @@ class CatalogoGeneralProvider(
             )
 
             "especial_dinamico" -> {
-                val theme = currentSpecialTheme(slotSeed() % 2 == 0)
+                val theme = currentSpecialTheme(recentMode)
                 rowTitle = theme.title
                 tmdbDiscoverDaily(
                     "/discover/movie",
@@ -952,8 +954,8 @@ class CatalogoGeneralProvider(
                 )
             }
 
-            "mejor_calificadas_curadas" -> when (mode) {
-                0 -> tmdbDiscoverDaily(
+            "mejor_calificadas_curadas" -> if (recentMode) {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     "${key}_pop",
@@ -967,22 +969,8 @@ class CatalogoGeneralProvider(
                     ),
                     maxCycles = 4,
                 )
-                2 -> tmdbDiscoverDaily(
-                    "/discover/movie",
-                    page,
-                    "${key}_gems",
-                    mapOf(
-                        "sort_by" to "vote_average.desc",
-                        "with_original_language" to "en",
-                        "primary_release_date.lte" to daysAgoIso(60),
-                        "without_genres" to "10751,16,99",
-                        "vote_average.gte" to "7.2",
-                        "vote_count.gte" to "120",
-                        "vote_count.lte" to "900",
-                    ),
-                    maxCycles = 6,
-                )
-                else -> tmdbDiscoverDaily(
+            } else {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     key,
@@ -997,8 +985,8 @@ class CatalogoGeneralProvider(
                 )
             }
 
-            "series_adictivas" -> when (mode) {
-                0 -> tmdbDiscoverDaily(
+            "series_adictivas" -> if (recentMode) {
+                tmdbDiscoverDaily(
                     "/discover/tv",
                     page,
                     "${key}_pop",
@@ -1014,23 +1002,8 @@ class CatalogoGeneralProvider(
                     ),
                     maxCycles = 3,
                 )
-                2 -> tmdbDiscoverDaily(
-                    "/discover/tv",
-                    page,
-                    "${key}_gems",
-                    mapOf(
-                        "sort_by" to "vote_average.desc",
-                        "with_original_language" to "en",
-                        "with_genres" to "18|80|10765|10759",
-                        "without_genres" to "10762,10766,10751",
-                        "first_air_date.lte" to daysAgoIso(30),
-                        "vote_average.gte" to "7.4",
-                        "vote_count.gte" to "80",
-                        "vote_count.lte" to "500",
-                    ),
-                    maxCycles = 5,
-                )
-                else -> tmdbDiscoverDaily(
+            } else {
+                tmdbDiscoverDaily(
                     "/discover/tv",
                     page,
                     key,
@@ -1047,8 +1020,8 @@ class CatalogoGeneralProvider(
                 )
             }
 
-            "accion_r" -> when (mode) {
-                0 -> tmdbDiscoverDaily(
+            "accion_r" -> if (recentMode) {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     "${key}_pop",
@@ -1065,23 +1038,8 @@ class CatalogoGeneralProvider(
                     ),
                     maxCycles = 4,
                 )
-                2 -> tmdbDiscoverDaily(
-                    "/discover/movie",
-                    page,
-                    "${key}_gems",
-                    mapOf(
-                        "sort_by" to "vote_average.desc",
-                        "with_original_language" to "en",
-                        "with_genres" to "28",
-                        "without_genres" to "10751,16,35",
-                        "primary_release_date.lte" to daysAgoIso(60),
-                        "vote_average.gte" to "6.6",
-                        "vote_count.gte" to "80",
-                        "vote_count.lte" to "700",
-                    ),
-                    maxCycles = 5,
-                )
-                else -> tmdbDiscoverDaily(
+            } else {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     key,
@@ -1100,8 +1058,8 @@ class CatalogoGeneralProvider(
                 )
             }
 
-            "scifi_oscuro" -> when (mode) {
-                0 -> tmdbDiscoverDaily(
+            "scifi_oscuro" -> if (recentMode) {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     "${key}_pop",
@@ -1116,23 +1074,8 @@ class CatalogoGeneralProvider(
                     ),
                     maxCycles = 4,
                 )
-                2 -> tmdbDiscoverDaily(
-                    "/discover/movie",
-                    page,
-                    "${key}_gems",
-                    mapOf(
-                        "sort_by" to "vote_average.desc",
-                        "with_original_language" to "en",
-                        "with_genres" to "878",
-                        "without_genres" to "10751,35,10749",
-                        "primary_release_date.lte" to daysAgoIso(60),
-                        "vote_average.gte" to "6.5",
-                        "vote_count.gte" to "80",
-                        "vote_count.lte" to "700",
-                    ),
-                    maxCycles = 5,
-                )
-                else -> tmdbDiscoverDaily(
+            } else {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     key,
@@ -1149,8 +1092,8 @@ class CatalogoGeneralProvider(
                 )
             }
 
-            "aventura_fantasia" -> when (mode) {
-                0 -> tmdbDiscoverDaily(
+            "aventura_fantasia" -> if (recentMode) {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     "${key}_pop",
@@ -1168,23 +1111,8 @@ class CatalogoGeneralProvider(
                     ),
                     maxCycles = 4,
                 )
-                2 -> tmdbDiscoverDaily(
-                    "/discover/movie",
-                    page,
-                    "${key}_gems",
-                    mapOf(
-                        "sort_by" to "vote_average.desc",
-                        "with_original_language" to "en",
-                        "with_genres" to "12|14",
-                        "without_genres" to "10751,16",
-                        "primary_release_date.lte" to daysAgoIso(60),
-                        "vote_average.gte" to "6.6",
-                        "vote_count.gte" to "80",
-                        "vote_count.lte" to "700",
-                    ),
-                    maxCycles = 5,
-                )
-                else -> tmdbDiscoverDaily(
+            } else {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     key,
@@ -1204,8 +1132,8 @@ class CatalogoGeneralProvider(
                 )
             }
 
-            "guerreros" -> when (mode) {
-                0 -> tmdbDiscoverDaily(
+            "guerreros" -> if (recentMode) {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     "${key}_pop",
@@ -1220,23 +1148,8 @@ class CatalogoGeneralProvider(
                     ),
                     maxCycles = 3,
                 )
-                2 -> tmdbDiscoverDaily(
-                    "/discover/movie",
-                    page,
-                    "${key}_gems",
-                    mapOf(
-                        "sort_by" to "vote_average.desc",
-                        "with_original_language" to "en",
-                        "with_genres" to "10752|36",
-                        "without_genres" to "10751,99,35",
-                        "primary_release_date.lte" to daysAgoIso(60),
-                        "vote_average.gte" to "6.8",
-                        "vote_count.gte" to "80",
-                        "vote_count.lte" to "700",
-                    ),
-                    maxCycles = 5,
-                )
-                else -> tmdbDiscoverDaily(
+            } else {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     key,
@@ -1254,8 +1167,8 @@ class CatalogoGeneralProvider(
                 )
             }
 
-            "thrillers_curados" -> when (mode) {
-                0 -> tmdbDiscoverDaily(
+            "thrillers_curados" -> if (recentMode) {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     "${key}_pop",
@@ -1270,23 +1183,8 @@ class CatalogoGeneralProvider(
                     ),
                     maxCycles = 4,
                 )
-                2 -> tmdbDiscoverDaily(
-                    "/discover/movie",
-                    page,
-                    "${key}_gems",
-                    mapOf(
-                        "sort_by" to "vote_average.desc",
-                        "with_original_language" to "en",
-                        "with_genres" to "53,9648",
-                        "without_genres" to "35,10751",
-                        "primary_release_date.lte" to daysAgoIso(60),
-                        "vote_average.gte" to "6.7",
-                        "vote_count.gte" to "80",
-                        "vote_count.lte" to "700",
-                    ),
-                    maxCycles = 5,
-                )
-                else -> tmdbDiscoverDaily(
+            } else {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     key,
@@ -1302,8 +1200,8 @@ class CatalogoGeneralProvider(
                 )
             }
 
-            "terror_r" -> when (mode) {
-                0 -> tmdbDiscoverDaily(
+            "terror_r" -> if (recentMode) {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     "${key}_pop",
@@ -1320,23 +1218,8 @@ class CatalogoGeneralProvider(
                     ),
                     maxCycles = 4,
                 )
-                2 -> tmdbDiscoverDaily(
-                    "/discover/movie",
-                    page,
-                    "${key}_gems",
-                    mapOf(
-                        "sort_by" to "vote_average.desc",
-                        "with_original_language" to "en",
-                        "with_genres" to "27",
-                        "without_genres" to "10751,35",
-                        "primary_release_date.lte" to daysAgoIso(60),
-                        "vote_average.gte" to "6.3",
-                        "vote_count.gte" to "80",
-                        "vote_count.lte" to "700",
-                    ),
-                    maxCycles = 5,
-                )
-                else -> tmdbDiscoverDaily(
+            } else {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     key,
@@ -1355,8 +1238,8 @@ class CatalogoGeneralProvider(
                 )
             }
 
-            "crimen_curado" -> when (mode) {
-                0 -> tmdbDiscoverDaily(
+            "crimen_curado" -> if (recentMode) {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     "${key}_pop",
@@ -1371,23 +1254,8 @@ class CatalogoGeneralProvider(
                     ),
                     maxCycles = 4,
                 )
-                2 -> tmdbDiscoverDaily(
-                    "/discover/movie",
-                    page,
-                    "${key}_gems",
-                    mapOf(
-                        "sort_by" to "vote_average.desc",
-                        "with_original_language" to "en",
-                        "with_genres" to "80,18",
-                        "without_genres" to "35,10751",
-                        "primary_release_date.lte" to daysAgoIso(60),
-                        "vote_average.gte" to "6.8",
-                        "vote_count.gte" to "80",
-                        "vote_count.lte" to "700",
-                    ),
-                    maxCycles = 5,
-                )
-                else -> tmdbDiscoverDaily(
+            } else {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     key,
@@ -1403,8 +1271,8 @@ class CatalogoGeneralProvider(
                 )
             }
 
-            "comedia_r_curada" -> when (mode) {
-                0 -> tmdbDiscoverDaily(
+            "comedia_r_curada" -> if (recentMode) {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     "${key}_pop",
@@ -1422,23 +1290,8 @@ class CatalogoGeneralProvider(
                     ),
                     maxCycles = 4,
                 )
-                2 -> tmdbDiscoverDaily(
-                    "/discover/movie",
-                    page,
-                    "${key}_gems",
-                    mapOf(
-                        "sort_by" to "vote_average.desc",
-                        "with_original_language" to "en",
-                        "with_genres" to "35",
-                        "without_genres" to "10751,10749",
-                        "primary_release_date.lte" to daysAgoIso(60),
-                        "vote_average.gte" to "6.6",
-                        "vote_count.gte" to "80",
-                        "vote_count.lte" to "700",
-                    ),
-                    maxCycles = 5,
-                )
-                else -> tmdbDiscoverDaily(
+            } else {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     key,
@@ -1457,8 +1310,8 @@ class CatalogoGeneralProvider(
                 )
             }
 
-            "hechos_reales" -> when (mode) {
-                0 -> tmdbDiscoverDaily(
+            "hechos_reales" -> if (recentMode) {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     "${key}_pop",
@@ -1473,23 +1326,8 @@ class CatalogoGeneralProvider(
                     ),
                     maxCycles = 3,
                 )
-                2 -> tmdbDiscoverDaily(
-                    "/discover/movie",
-                    page,
-                    "${key}_gems",
-                    mapOf(
-                        "sort_by" to "vote_average.desc",
-                        "with_original_language" to "en",
-                        "with_keywords" to "9672",
-                        "without_genres" to "10751,16,99",
-                        "primary_release_date.lte" to daysAgoIso(60),
-                        "vote_average.gte" to "6.8",
-                        "vote_count.gte" to "80",
-                        "vote_count.lte" to "600",
-                    ),
-                    maxCycles = 4,
-                )
-                else -> tmdbDiscoverDaily(
+            } else {
+                tmdbDiscoverDaily(
                     "/discover/movie",
                     page,
                     key,
@@ -1505,135 +1343,94 @@ class CatalogoGeneralProvider(
                 )
             }
 
+            "joyas_ocultas" -> if (recentMode) {
+                tmdbDiscoverDaily(
+                    "/discover/movie",
+                    page,
+                    "${key}_recent",
+                    mapOf(
+                        "sort_by" to "popularity.desc",
+                        "with_original_language" to "en",
+                        "without_genres" to "10751,16,99,10402,10770",
+                        "primary_release_date.gte" to daysAgoIso(2920),
+                        "primary_release_date.lte" to daysAgoIso(45),
+                        "vote_average.gte" to "7.0",
+                        "vote_count.gte" to "150",
+                        "vote_count.lte" to "1200",
+                    ),
+                    maxCycles = 4,
+                )
+            } else {
+                tmdbDiscoverDaily(
+                    "/discover/movie",
+                    page,
+                    "${key}_cult",
+                    mapOf(
+                        "sort_by" to "vote_average.desc",
+                        "with_original_language" to "en",
+                        "without_genres" to "10751,16,99,10402,10770",
+                        "primary_release_date.gte" to "1985-01-01",
+                        "primary_release_date.lte" to daysAgoIso(2920),
+                        "vote_average.gte" to "7.1",
+                        "vote_count.gte" to "180",
+                        "vote_count.lte" to "1400",
+                    ),
+                    maxCycles = 6,
+                )
+            }
+
             "animacion_adulta" -> bothRows(
                 {
-                    val movieParams = when (mode) {
-                        0 -> mapOf(
-                            "sort_by" to "popularity.desc",
-                            "with_genres" to "16",
-                            "with_original_language" to "en",
-                            "without_genres" to "10751",
-                            "certification_country" to "US",
-                            "certification" to "R",
-                            "primary_release_date.lte" to daysAgoIso(60),
-                            "vote_count.gte" to "50",
-                        )
-                        2 -> mapOf(
-                            "sort_by" to "vote_average.desc",
-                            "with_genres" to "16",
-                            "with_original_language" to "en",
-                            "without_genres" to "10751",
-                            "certification_country" to "US",
-                            "certification" to "R",
-                            "primary_release_date.lte" to daysAgoIso(60),
-                            "vote_average.gte" to "6.5",
-                            "vote_count.gte" to "40",
-                            "vote_count.lte" to "350",
-                        )
-                        else -> mapOf(
-                            "sort_by" to "vote_average.desc",
-                            "with_genres" to "16",
-                            "with_original_language" to "en",
-                            "without_genres" to "10751",
-                            "certification_country" to "US",
-                            "certification" to "R",
-                            "primary_release_date.lte" to daysAgoIso(60),
-                            "vote_count.gte" to "150",
-                        )
-                    }
                     tmdbDiscoverDaily(
                         "/discover/movie",
                         page,
-                        "${key}_movie_$mode",
-                        movieParams,
-                        maxCycles = if (mode == 1) 5 else 3,
+                        "${key}_movie_${if (recentMode) "pop" else "top"}",
+                        mapOf(
+                            "sort_by" to if (recentMode) "popularity.desc" else "vote_average.desc",
+                            "with_genres" to "16",
+                            "with_original_language" to "en",
+                            "without_genres" to "10751",
+                            "certification_country" to "US",
+                            "certification" to "R",
+                            "primary_release_date.lte" to daysAgoIso(60),
+                            "vote_count.gte" to if (recentMode) "50" else "150",
+                        ),
+                        maxCycles = if (recentMode) 3 else 5,
                     )
                 },
                 {
-                    val tvParams = when (mode) {
-                        0 -> mapOf(
-                            "sort_by" to "popularity.desc",
-                            "with_genres" to "16",
-                            "with_original_language" to "en",
-                            "without_genres" to "10762,10751",
-                            "vote_count.gte" to "50",
-                        )
-                        2 -> mapOf(
-                            "sort_by" to "vote_average.desc",
-                            "with_genres" to "16",
-                            "with_original_language" to "en",
-                            "without_genres" to "10762,10751",
-                            "vote_average.gte" to "7.0",
-                            "vote_count.gte" to "40",
-                            "vote_count.lte" to "350",
-                        )
-                        else -> mapOf(
-                            "sort_by" to "vote_average.desc",
-                            "with_genres" to "16",
-                            "with_original_language" to "en",
-                            "without_genres" to "10762,10751",
-                            "vote_count.gte" to "150",
-                        )
-                    }
                     tmdbDiscoverDaily(
                         "/discover/tv",
                         page,
-                        "${key}_tv_$mode",
-                        tvParams,
-                        maxCycles = if (mode == 1) 5 else 3,
+                        "${key}_tv_${if (recentMode) "pop" else "top"}",
+                        mapOf(
+                            "sort_by" to if (recentMode) "popularity.desc" else "vote_average.desc",
+                            "with_genres" to "16",
+                            "with_original_language" to "en",
+                            "without_genres" to "10762,10751",
+                            "vote_count.gte" to if (recentMode) "50" else "150",
+                        ),
+                        maxCycles = if (recentMode) 3 else 5,
                     )
                 },
             )
 
-            "anime_seinen" -> when (mode) {
-                0 -> tmdbDiscoverDaily(
-                    "/discover/tv",
-                    page,
-                    "${key}_pop",
-                    mapOf(
-                        "sort_by" to "popularity.desc",
-                        "with_genres" to "16",
-                        "with_original_language" to "ja",
-                        "without_genres" to "10762",
-                        "watch_region" to "MX",
-                        "with_watch_providers" to "8|283",
-                        "vote_average.gte" to "7.2",
-                        "vote_count.gte" to "200",
-                    ),
-                    maxCycles = 3,
-                )
-                2 -> tmdbDiscoverDaily(
-                    "/discover/tv",
-                    page,
-                    "${key}_gems",
-                    mapOf(
-                        "sort_by" to "vote_average.desc",
-                        "with_genres" to "16",
-                        "with_original_language" to "ja",
-                        "without_genres" to "10762",
-                        "vote_average.gte" to "7.4",
-                        "vote_count.gte" to "60",
-                        "vote_count.lte" to "400",
-                    ),
-                    maxCycles = 4,
-                )
-                else -> tmdbDiscoverDaily(
-                    "/discover/tv",
-                    page,
-                    key,
-                    mapOf(
-                        "sort_by" to "vote_average.desc",
-                        "with_genres" to "16",
-                        "with_original_language" to "ja",
-                        "without_genres" to "10762",
-                        "watch_region" to "MX",
-                        "with_watch_providers" to "8|283",
-                        "vote_average.gte" to "7.2",
-                        "vote_count.gte" to "200",
-                    ),
-                    maxCycles = 5,
-                )
-            }
+            "anime_seinen" -> tmdbDiscoverDaily(
+                "/discover/tv",
+                page,
+                "${key}_${if (recentMode) "pop" else "top"}",
+                mapOf(
+                    "sort_by" to if (recentMode) "popularity.desc" else "vote_average.desc",
+                    "with_genres" to "16",
+                    "with_original_language" to "ja",
+                    "without_genres" to "10762",
+                    "watch_region" to "MX",
+                    "with_watch_providers" to "8|283",
+                    "vote_average.gte" to "7.2",
+                    "vote_count.gte" to "200",
+                ),
+                maxCycles = if (recentMode) 3 else 5,
+            )
 
             else -> emptyList()
         }
