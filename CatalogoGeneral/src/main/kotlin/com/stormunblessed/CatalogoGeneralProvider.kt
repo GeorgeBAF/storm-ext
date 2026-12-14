@@ -77,7 +77,6 @@ data class TmdbGeneralResult(
     @JsonProperty("release_date") val releaseDate: String? = null,
     @JsonProperty("first_air_date") val firstAirDate: String? = null,
     @JsonProperty("media_type") val mediaType: String? = null,
-    @JsonProperty("genre_ids") val genreIds: List<Int>? = null,
 ) {
     val isTv get() = name != null || mediaType == "tv"
     val displayTitle get() = title ?: originalTitle ?: name ?: originalName ?: ""
@@ -669,6 +668,11 @@ class CatalogoGeneralProvider(
 
     private val maxRowItems = 24
 
+    private val mxDigitalMovieParams = mapOf(
+        "watch_region" to "MX",
+        "with_watch_monetization_types" to "flatrate|rent|buy",
+    )
+
     private fun rowResults(raw: List<TmdbGeneralResult>): List<TmdbGeneralResult> =
         raw.distinctBy { "${it.isTv}-${it.id ?: it.displayTitle}" }.take(maxRowItems)
 
@@ -762,7 +766,7 @@ class CatalogoGeneralProvider(
         if (month == Calendar.DECEMBER) {
             return SpecialTheme(
                 title = "Especial: Navidad",
-                params = mapOf(
+                params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
                     "with_keywords" to "207317",
                     "primary_release_date.lte" to daysAgoIso(21),
@@ -776,7 +780,7 @@ class CatalogoGeneralProvider(
         if (month == Calendar.OCTOBER) {
             return SpecialTheme(
                 title = "Especial: Halloween y Slashers",
-                params = mapOf(
+                params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
                     "with_genres" to "27|53",
                     "with_keywords" to "3335|12339",
@@ -792,7 +796,7 @@ class CatalogoGeneralProvider(
         return when (cal.get(Calendar.DAY_OF_WEEK)) {
             Calendar.MONDAY -> SpecialTheme(
                 title = "Especial: Cyberpunk e IA",
-                params = mapOf(
+                params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
                     "with_keywords" to "12190|310",
                     "without_genres" to "10751,99",
@@ -803,7 +807,7 @@ class CatalogoGeneralProvider(
             )
             Calendar.TUESDAY -> SpecialTheme(
                 title = "Especial: Venganza",
-                params = mapOf(
+                params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
                     "with_keywords" to "9748",
                     "without_genres" to "10751,99,35",
@@ -814,7 +818,7 @@ class CatalogoGeneralProvider(
             )
             Calendar.WEDNESDAY -> SpecialTheme(
                 title = "Especial: Viajes en el Tiempo",
-                params = mapOf(
+                params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
                     "with_keywords" to "4379",
                     "without_genres" to "10751,99",
@@ -825,7 +829,7 @@ class CatalogoGeneralProvider(
             )
             Calendar.THURSDAY -> SpecialTheme(
                 title = "Especial: Supervivencia",
-                params = mapOf(
+                params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
                     "with_keywords" to "10349|4458",
                     "without_genres" to "10751,99",
@@ -836,7 +840,7 @@ class CatalogoGeneralProvider(
             )
             Calendar.FRIDAY -> SpecialTheme(
                 title = "Especial: Artes Marciales",
-                params = mapOf(
+                params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
                     "with_keywords" to "779",
                     "without_genres" to "10751,99",
@@ -847,7 +851,7 @@ class CatalogoGeneralProvider(
             )
             Calendar.SATURDAY -> SpecialTheme(
                 title = "Especial: Atracos y Detectives",
-                params = mapOf(
+                params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
                     "with_keywords" to "10051|703",
                     "without_genres" to "10751,99",
@@ -914,31 +918,29 @@ class CatalogoGeneralProvider(
 
             "tendencias" -> bothRows(
                 {
-                    val movieCutoff = daysAgoIso(21)
-                    val first = tmdbTrending("/trending/movie/week", page)
-                        .filter { item ->
-                            val d = item.releaseDate
-                            !d.isNullOrBlank() && d <= movieCutoff
-                        }
-                    if (first.size < 6 && page == 1) {
-                        val extra = tmdbTrending("/trending/movie/week", 2, cacheOnDisk = false)
-                            .filter { item ->
-                                val d = item.releaseDate
-                                !d.isNullOrBlank() && d <= movieCutoff
-                            }
-                        first + extra
-                    } else {
-                        first
-                    }
+                    tmdbDiscover(
+                        "/discover/movie",
+                        page,
+                        mxDigitalMovieParams + mapOf(
+                            "sort_by" to "popularity.desc",
+                            "release_date.lte" to daysAgoIso(21),
+                            "vote_count.gte" to "50",
+                        )
+                    )
                 },
                 {
-                    val tvCutoff = daysAgoIso(1)
-                    tmdbTrending("/trending/tv/week", page)
-                        .filter { item ->
-                            val d = item.firstAirDate
-                            val kids = item.genreIds.orEmpty().contains(10762)
-                            !kids && (d.isNullOrBlank() || d <= tvCutoff)
-                        }
+                    tmdbDiscover(
+                        "/discover/tv",
+                        page,
+                        mapOf(
+                            "sort_by" to "popularity.desc",
+                            "watch_region" to "MX",
+                            "with_watch_monetization_types" to "flatrate",
+                            "first_air_date.lte" to daysAgoIso(1),
+                            "without_genres" to "10762",
+                            "vote_count.gte" to "30",
+                        )
+                    )
                 },
             )
 
@@ -959,7 +961,7 @@ class CatalogoGeneralProvider(
                     "/discover/movie",
                     page,
                     "${key}_pop",
-                    mapOf(
+                    mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "primary_release_date.gte" to daysAgoIso(2555),
                         "primary_release_date.lte" to daysAgoIso(45),
@@ -976,7 +978,7 @@ class CatalogoGeneralProvider(
                     key,
                     mapOf(
                         "sort_by" to "vote_average.desc",
-                        "primary_release_date.lte" to daysAgoIso(60),
+                        "primary_release_date.lte" to daysAgoIso(95),
                         "without_genres" to "10751,16,99",
                         "vote_average.gte" to "7.5",
                         "vote_count.gte" to "1500",
@@ -1025,7 +1027,7 @@ class CatalogoGeneralProvider(
                     "/discover/movie",
                     page,
                     "${key}_pop",
-                    mapOf(
+                    mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "with_genres" to "28",
                         "without_genres" to "10751",
@@ -1063,7 +1065,7 @@ class CatalogoGeneralProvider(
                     "/discover/movie",
                     page,
                     "${key}_pop",
-                    mapOf(
+                    mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "with_genres" to "878",
                         "without_genres" to "10751,35,10749",
@@ -1097,7 +1099,7 @@ class CatalogoGeneralProvider(
                     "/discover/movie",
                     page,
                     "${key}_pop",
-                    mapOf(
+                    mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "with_genres" to "12|14",
                         "without_genres" to "10751,16",
@@ -1137,7 +1139,7 @@ class CatalogoGeneralProvider(
                     "/discover/movie",
                     page,
                     "${key}_pop",
-                    mapOf(
+                    mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "with_genres" to "10752|36",
                         "without_genres" to "10751,99,35",
@@ -1159,7 +1161,7 @@ class CatalogoGeneralProvider(
                         "without_genres" to "10751,99,35",
                         "certification_country" to "US",
                         "certification" to "R",
-                        "primary_release_date.lte" to daysAgoIso(60),
+                        "primary_release_date.lte" to daysAgoIso(95),
                         "vote_average.gte" to "6.5",
                         "vote_count.gte" to "300",
                     ),
@@ -1172,7 +1174,7 @@ class CatalogoGeneralProvider(
                     "/discover/movie",
                     page,
                     "${key}_pop",
-                    mapOf(
+                    mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "with_genres" to "53,9648",
                         "without_genres" to "35,10751",
@@ -1192,7 +1194,7 @@ class CatalogoGeneralProvider(
                         "sort_by" to "vote_average.desc",
                         "with_genres" to "53,9648",
                         "without_genres" to "35,10751",
-                        "primary_release_date.lte" to daysAgoIso(60),
+                        "primary_release_date.lte" to daysAgoIso(95),
                         "vote_average.gte" to "6.7",
                         "vote_count.gte" to "400",
                     ),
@@ -1205,7 +1207,7 @@ class CatalogoGeneralProvider(
                     "/discover/movie",
                     page,
                     "${key}_pop",
-                    mapOf(
+                    mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "with_genres" to "27",
                         "without_genres" to "10751",
@@ -1243,7 +1245,7 @@ class CatalogoGeneralProvider(
                     "/discover/movie",
                     page,
                     "${key}_pop",
-                    mapOf(
+                    mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "with_genres" to "80,18",
                         "without_genres" to "35,10751",
@@ -1263,7 +1265,7 @@ class CatalogoGeneralProvider(
                         "sort_by" to "vote_average.desc",
                         "with_genres" to "80,18",
                         "without_genres" to "35,10751",
-                        "primary_release_date.lte" to daysAgoIso(60),
+                        "primary_release_date.lte" to daysAgoIso(95),
                         "vote_average.gte" to "6.8",
                         "vote_count.gte" to "500",
                     ),
@@ -1276,7 +1278,7 @@ class CatalogoGeneralProvider(
                     "/discover/movie",
                     page,
                     "${key}_pop",
-                    mapOf(
+                    mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "with_genres" to "35",
                         "without_genres" to "10751,10749",
@@ -1302,7 +1304,7 @@ class CatalogoGeneralProvider(
                         "certification_country" to "US",
                         "certification.gte" to "PG-13",
                         "certification.lte" to "R",
-                        "primary_release_date.lte" to daysAgoIso(60),
+                        "primary_release_date.lte" to daysAgoIso(95),
                         "vote_average.gte" to "6.2",
                         "vote_count.gte" to "400",
                     ),
@@ -1315,7 +1317,7 @@ class CatalogoGeneralProvider(
                     "/discover/movie",
                     page,
                     "${key}_pop",
-                    mapOf(
+                    mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "with_keywords" to "9672",
                         "without_genres" to "10751,16,99",
@@ -1335,7 +1337,7 @@ class CatalogoGeneralProvider(
                         "sort_by" to "vote_average.desc",
                         "with_keywords" to "9672",
                         "without_genres" to "10751,16,99",
-                        "primary_release_date.lte" to daysAgoIso(60),
+                        "primary_release_date.lte" to daysAgoIso(95),
                         "vote_average.gte" to "6.8",
                         "vote_count.gte" to "300",
                     ),
@@ -1348,7 +1350,7 @@ class CatalogoGeneralProvider(
                     "/discover/movie",
                     page,
                     "${key}_recent",
-                    mapOf(
+                    mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "with_original_language" to "en",
                         "without_genres" to "10751,16,99,10402,10770",
@@ -1392,7 +1394,7 @@ class CatalogoGeneralProvider(
                             "without_genres" to "10751",
                             "certification_country" to "US",
                             "certification" to "R",
-                            "primary_release_date.lte" to daysAgoIso(60),
+                            "primary_release_date.lte" to daysAgoIso(95),
                             "vote_count.gte" to if (recentMode) "50" else "150",
                         ),
                         maxCycles = if (recentMode) 3 else 5,
@@ -1802,20 +1804,6 @@ class CatalogoGeneralProvider(
                     put("page", "$page")
                     putAll(extraParams)
                 },
-                cacheOnDisk = cacheOnDisk,
-            )
-        ).results ?: emptyList()
-    }
-
-    private suspend fun tmdbTrending(
-        path: String,
-        page: Int,
-        cacheOnDisk: Boolean = page == 1,
-    ): List<TmdbGeneralResult> {
-        return parseJson<TmdbGeneralPageResult>(
-            tmdbGet(
-                path,
-                mapOf("page" to "$page"),
                 cacheOnDisk = cacheOnDisk,
             )
         ).results ?: emptyList()
