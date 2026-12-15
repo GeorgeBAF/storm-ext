@@ -2321,7 +2321,7 @@ class CatalogoGeneralProvider(
         return newMovieSearchResponse("Guía de búsqueda con /", data, TvType.Movie, fix = false)
     }
 
-    private fun buildSearchHelpLoadResponse(url: String): LoadResponse {
+    private suspend fun buildSearchHelpLoadResponse(url: String): LoadResponse {
         return newMovieLoadResponse(
             name = "Guía de búsqueda con /",
             url = url,
