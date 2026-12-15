@@ -43,6 +43,7 @@ import com.stormunblessed.settings.CatalogoSourceFilter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -54,6 +55,7 @@ import java.util.Calendar
 import java.util.Collections
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
@@ -63,6 +65,7 @@ data class CatalogoGeneralData(
     @JsonProperty("isTv") val isTv: Boolean = false,
     @JsonProperty("title") val title: String? = null,
     @JsonProperty("year") val year: Int? = null,
+    @JsonProperty("source") val source: String? = null,
 )
 
 data class TmdbGeneralResult(
@@ -74,17 +77,47 @@ data class TmdbGeneralResult(
     @JsonProperty("poster_path") val posterPath: String? = null,
     @JsonProperty("backdrop_path") val backdropPath: String? = null,
     @JsonProperty("vote_average") val voteAverage: Double? = null,
+    @JsonProperty("vote_count") val voteCount: Int? = null,
+    @JsonProperty("popularity") val popularity: Double? = null,
     @JsonProperty("release_date") val releaseDate: String? = null,
     @JsonProperty("first_air_date") val firstAirDate: String? = null,
     @JsonProperty("media_type") val mediaType: String? = null,
+    @JsonProperty("genre_ids") val genreIds: List<Int>? = null,
+    @JsonProperty("original_language") val originalLanguage: String? = null,
 ) {
     val isTv get() = name != null || mediaType == "tv"
     val displayTitle get() = title ?: originalTitle ?: name ?: originalName ?: ""
     val year get() = (releaseDate ?: firstAirDate)?.take(4)?.toIntOrNull()
+    val isAnime: Boolean
+        get() = genreIds.orEmpty().contains(16) &&
+            originalLanguage?.lowercase(Locale.US) in setOf("ja", "zh", "ko")
 }
 
 data class TmdbGeneralPageResult(
     @JsonProperty("results") val results: List<TmdbGeneralResult>? = null,
+)
+
+data class TmdbPersonSearchResult(
+    @JsonProperty("results") val results: List<TmdbPerson>? = null,
+)
+
+data class TmdbPerson(
+    @JsonProperty("id") val id: Int? = null,
+    @JsonProperty("name") val name: String? = null,
+    @JsonProperty("known_for_department") val knownForDepartment: String? = null,
+)
+
+data class TmdbKeywordSearchResult(
+    @JsonProperty("results") val results: List<TmdbKeyword>? = null,
+)
+
+data class TmdbKeyword(
+    @JsonProperty("id") val id: Int? = null,
+    @JsonProperty("name") val name: String? = null,
+)
+
+data class TmdbTvCreditsResult(
+    @JsonProperty("cast") val cast: List<TmdbGeneralResult>? = null,
 )
 
 data class TmdbAlternativeTitles(
@@ -162,7 +195,78 @@ data class GeneralDeferredData(
     @JsonProperty("season") val season: Int? = null,
     @JsonProperty("episode") val episode: Int? = null,
     @JsonProperty("index") val index: Int? = null,
+    @JsonProperty("exactEntry") val exactEntry: Boolean = false,
 )
+
+data class AniListPageEnvelope(
+    @JsonProperty("data") val data: AniListPageData? = null,
+)
+
+data class AniListPageData(
+    @JsonProperty("Page") val page: AniListPage? = null,
+)
+
+data class AniListPage(
+    @JsonProperty("pageInfo") val pageInfo: AniListPageInfo? = null,
+    @JsonProperty("media") val media: List<AniListMedia>? = null,
+)
+
+data class AniListPageInfo(
+    @JsonProperty("hasNextPage") val hasNextPage: Boolean? = null,
+)
+
+data class AniListMediaEnvelope(
+    @JsonProperty("data") val data: AniListMediaData? = null,
+)
+
+data class AniListMediaData(
+    @JsonProperty("Media") val media: AniListMedia? = null,
+)
+
+data class AniListTitle(
+    @JsonProperty("romaji") val romaji: String? = null,
+    @JsonProperty("english") val english: String? = null,
+    @JsonProperty("native") val native: String? = null,
+)
+
+data class AniListCoverImage(
+    @JsonProperty("large") val large: String? = null,
+    @JsonProperty("extraLarge") val extraLarge: String? = null,
+)
+
+data class AniListFuzzyDate(
+    @JsonProperty("year") val year: Int? = null,
+)
+
+data class AniListNextAiring(
+    @JsonProperty("episode") val episode: Int? = null,
+)
+
+data class AniListMedia(
+    @JsonProperty("id") val id: Int? = null,
+    @JsonProperty("title") val title: AniListTitle? = null,
+    @JsonProperty("synonyms") val synonyms: List<String>? = null,
+    @JsonProperty("format") val format: String? = null,
+    @JsonProperty("status") val status: String? = null,
+    @JsonProperty("episodes") val episodes: Int? = null,
+    @JsonProperty("nextAiringEpisode") val nextAiringEpisode: AniListNextAiring? = null,
+    @JsonProperty("seasonYear") val seasonYear: Int? = null,
+    @JsonProperty("startDate") val startDate: AniListFuzzyDate? = null,
+    @JsonProperty("duration") val duration: Int? = null,
+    @JsonProperty("averageScore") val averageScore: Int? = null,
+    @JsonProperty("genres") val genres: List<String>? = null,
+    @JsonProperty("description") val description: String? = null,
+    @JsonProperty("coverImage") val coverImage: AniListCoverImage? = null,
+    @JsonProperty("bannerImage") val bannerImage: String? = null,
+) {
+    val isMovie get() = format.equals("MOVIE", ignoreCase = true)
+    val displayTitle: String
+        get() = title?.english?.takeIf { it.isNotBlank() }
+            ?: title?.romaji?.takeIf { it.isNotBlank() }
+            ?: title?.native?.takeIf { it.isNotBlank() }
+            ?: ""
+    val year get() = seasonYear ?: startDate?.year
+}
 
 data class GeneralSeason(
     @JsonProperty("season_number") val seasonNumber: Int? = null,
@@ -186,6 +290,108 @@ class CatalogoGeneralProvider(
     private val filter: CatalogoSourceFilter,
     private val cacheDir: File? = null,
 ) : TmdbProvider() {
+    companion object {
+        private const val HELP_CARD_ID = -1
+        private const val HELP_DATA_TOKEN = "__catalogo_general_help__"
+        private const val SOURCE_ANILIST = "anilist"
+        private const val ANILIST_API_URL = "https://graphql.anilist.co"
+
+        private val ANILIST_DISCOVER_QUERY = """
+            query (
+                ${'$'}page: Int,
+                ${'$'}perPage: Int,
+                ${'$'}sort: [MediaSort],
+                ${'$'}formatIn: [MediaFormat],
+                ${'$'}statusIn: [MediaStatus],
+                ${'$'}genreIn: [String],
+                ${'$'}genreNotIn: [String],
+                ${'$'}tagIn: [String],
+                ${'$'}search: String,
+                ${'$'}startDateGreater: FuzzyDateInt,
+                ${'$'}startDateLesser: FuzzyDateInt,
+                ${'$'}averageScoreGreater: Int,
+                ${'$'}popularityGreater: Int,
+                ${'$'}countryOfOrigin: CountryCode
+            ) {
+                Page(page: ${'$'}page, perPage: ${'$'}perPage) {
+                    pageInfo { hasNextPage }
+                    media(
+                        type: ANIME,
+                        isAdult: false,
+                        sort: ${'$'}sort,
+                        format_in: ${'$'}formatIn,
+                        status_in: ${'$'}statusIn,
+                        genre_in: ${'$'}genreIn,
+                        genre_not_in: ${'$'}genreNotIn,
+                        tag_in: ${'$'}tagIn,
+                        search: ${'$'}search,
+                        startDate_greater: ${'$'}startDateGreater,
+                        startDate_lesser: ${'$'}startDateLesser,
+                        averageScore_greater: ${'$'}averageScoreGreater,
+                        popularity_greater: ${'$'}popularityGreater,
+                        countryOfOrigin: ${'$'}countryOfOrigin
+                    ) {
+                        id
+                        title { romaji english native }
+                        format
+                        status
+                        seasonYear
+                        startDate { year }
+                        averageScore
+                        coverImage { large extraLarge }
+                        bannerImage
+                    }
+                }
+            }
+        """.trimIndent()
+
+        private val ANILIST_DETAIL_QUERY = """
+            query (${'$'}id: Int) {
+                Media(id: ${'$'}id, type: ANIME) {
+                    id
+                    title { romaji english native }
+                    synonyms
+                    format
+                    status
+                    episodes
+                    nextAiringEpisode { episode }
+                    seasonYear
+                    startDate { year }
+                    duration
+                    averageScore
+                    genres
+                    description(asHtml: false)
+                    coverImage { large extraLarge }
+                    bannerImage
+                }
+            }
+        """.trimIndent()
+
+        val SEARCH_HELP_TEXT = """
+            Empieza con / en el buscador y combina los filtros en cualquier orden. Sin tipo, busca solo películas.
+
+            • Tipos (TMDB): peli, serie (combinables: /peli serie terror)
+            • Anime (solo AniList): /anime mezcla series y películas; /serie anime solo series; /peli anime solo películas
+            • Etiquetas anime: shonen, seinen, isekai, mecha y título directo (/anime solo leveling)
+            • Orden: popularidad por defecto; agrega top para mejor nota
+            • Años: 2024, 2015-2020, 80s, 90s, 2000s
+            • Actores (TMDB): escribe el nombre junto a los filtros (/keanu reeves accion)
+            • Géneros: accion, aventura, animacion, comedia, crimen, documental, drama, familia, infantil, fantasia, historia, terror, musica, misterio, romance, scifi, thriller, guerra, western, reality, telenovela
+
+            Ejemplos:
+            /accion scifi
+            /terror 2024
+            /comedia 90s top
+            /peli serie crimen
+            /serie anime accion
+            /peli anime fantasia
+            /shonen 2024
+            /seinen top
+            /anime jujutsu kaisen
+            /leonardo dicaprio drama 2010-2020
+        """.trimIndent()
+    }
+
     override var name = "Catálogo General"
     override var lang = "mx"
     override val apiName = "Catálogo General"
@@ -200,10 +406,15 @@ class CatalogoGeneralProvider(
     override val getMainPageTimeoutMs: Long? = 20_000L
 
     private val animeTvTypes = setOf(TvType.Anime, TvType.AnimeMovie, TvType.OVA)
+    private val mixedProviderHints = listOf("peli", "cine", "serie", "dorama", "novela")
 
     private fun MainAPI.isAnimeOnlyProvider(): Boolean {
         val types = this.supportedTypes
-        return types.isNotEmpty() && types.all { it in animeTvTypes }
+        if (types.isNotEmpty() && types.all { it in animeTvTypes }) return true
+
+        val lowerName = stripAccents(this.name).lowercase(Locale.US)
+        val looksMixed = mixedProviderHints.any { it in lowerName }
+        return "anime" in lowerName && !looksMixed
     }
 
     private fun stripAccents(input: String): String {
@@ -273,6 +484,28 @@ class CatalogoGeneralProvider(
         return out.take(if (isAnime) 3 else 2)
     }
 
+    private fun buildAniListAltTitles(
+        media: AniListMedia,
+        primaryTitle: String,
+    ): List<String> {
+        val seen = HashSet<String>()
+        seen.add(comparableName(primaryTitle).lowercase(Locale.US))
+        val out = mutableListOf<String>()
+
+        fun addIfUseful(candidate: String?) {
+            val clean = candidate?.trim()?.takeIf { it.length >= 2 } ?: return
+            if (!isLatinSearchable(clean)) return
+            val comp = comparableName(clean).lowercase(Locale.US)
+            if (comp.isBlank() || !seen.add(comp)) return
+            out.add(clean)
+        }
+
+        addIfUseful(media.title?.romaji)
+        addIfUseful(media.title?.english)
+        media.synonyms.orEmpty().forEach { addIfUseful(it) }
+        return out.take(4)
+    }
+
     private val validApis: List<MainAPI>
         get() {
             val blocked = filter.effectiveBlocked()
@@ -285,17 +518,22 @@ class CatalogoGeneralProvider(
 
     private val providerSearchTimeoutMs = 5_000L
     private val animeSearchTimeoutMs = 6_000L
+    private val animeLoadTimeoutMs = 7_000L
     private val findMatchesDeadlineMs = 6_000L
-    private val animeFindMatchesDeadlineMs = 8_000L
-    private val maxMatchesForFallback = 6
-    private val maxLoadsForFallback = 8
+    private val animeFindMatchesDeadlineMs = 9_000L
+    private val maxMatchesForFallback = 8
+    private val maxLoadsForFallback = 10
+    private val maxGeneralLoadsForAnime = 4
+    private val maxCandidatesPerProvider = 2
 
     private val tmdbCacheMs = 15L * 60 * 1000
     private val maxTmdbRamEntries = 50
+    private val maxTmdbRamBodyChars = 65_536
     private data class TmdbCacheEntry(val timestamp: Long, val body: String)
     private val tmdbCache = Collections.synchronizedMap(HashMap<String, TmdbCacheEntry>())
 
     private val tmdbDiskCacheMs = 6L * 60 * 60 * 1000
+    private val maxDiskCacheFiles = 150
     private val cachePruneIntervalMs = 60L * 60 * 1000
     private val lastCachePruneAt = AtomicLong(0L)
     private val md5FileRegex = Regex("""^[0-9a-f]{32}$""")
@@ -314,10 +552,21 @@ class CatalogoGeneralProvider(
         if (!lastCachePruneAt.compareAndSet(last, now)) return
         try {
             if (!dir.exists() || !dir.isDirectory) return
+            val validFiles = mutableListOf<File>()
             dir.listFiles()?.forEach { file ->
-                if (file.isFile && md5FileRegex.matches(file.name) && now - file.lastModified() > tmdbDiskCacheMs) {
-                    file.delete()
+                if (file.isFile && md5FileRegex.matches(file.name)) {
+                    if (now - file.lastModified() > tmdbDiskCacheMs) {
+                        file.delete()
+                    } else {
+                        validFiles.add(file)
+                    }
                 }
+            }
+            if (validFiles.size > maxDiskCacheFiles) {
+                validFiles
+                    .sortedBy { it.lastModified() }
+                    .take(validFiles.size - maxDiskCacheFiles)
+                    .forEach { it.delete() }
             }
         } catch (e: Exception) {
             logError(e)
@@ -355,14 +604,21 @@ class CatalogoGeneralProvider(
     }
 
     private val searchCacheMs = 10L * 60 * 1000
+    private val partialSearchCacheMs = 3L * 60 * 1000
     private val maxSearchRamEntries = 35
-    private data class SearchCacheEntry(val timestamp: Long, val matches: List<SearchMatch>)
+    private data class SearchCacheEntry(
+        val timestamp: Long,
+        val ttlMs: Long,
+        val matches: List<SearchMatch>,
+    )
     private val searchCache = Collections.synchronizedMap(HashMap<String, SearchCacheEntry>())
 
     private class SearchMatch(
         val providerName: String,
         val loaded: LoadResponse,
         val seasonSpecific: Boolean = false,
+        val fromAnimeProvider: Boolean = false,
+        val languageRank: Int = 1,
     )
 
     private fun isAnimeCandidate(item: SearchResponse): Boolean {
@@ -396,7 +652,17 @@ class CatalogoGeneralProvider(
         val api: MainAPI,
         val searchResponse: SearchResponse,
         val seasonSpecific: Boolean = false,
+        val fromAnimeProvider: Boolean = false,
+        val languageRank: Int = 1,
     )
+
+    private fun stripSeasonMarker(name: String): String {
+        val stripped = Regex(
+            """(?:[\s:–-]+)?(?:\b(?:season|temporada)\s*\d+\b|\b\d+(?:st|nd|rd|th)\s+season\b|\bs\d+\b|\b(?:ii|iii|iv|v|vi)\b).*$""",
+            RegexOption.IGNORE_CASE,
+        ).replace(name, "").trim()
+        return stripped.trimEnd(':', '-', '–', ' ')
+    }
 
     private fun searchQueriesFor(
         title: String,
@@ -415,9 +681,12 @@ class CatalogoGeneralProvider(
             out.add(clean)
         }
 
-        fun addWithColonSplit(raw: String) {
+        fun addFallbackBases(raw: String) {
             val clean = raw.trim()
-            addQuery(clean)
+            val noSeason = stripSeasonMarker(clean)
+            if (noSeason.length >= 4 && !noSeason.equals(clean, ignoreCase = true)) {
+                addQuery(noSeason)
+            }
             val colonIdx = clean.indexOf(':')
             if (colonIdx > 0) {
                 val before = clean.substring(0, colonIdx).trim()
@@ -426,15 +695,19 @@ class CatalogoGeneralProvider(
         }
 
         if (isAnime && isAnimeApi) {
-            addWithColonSplit(title)
-            altTitles.forEach { addWithColonSplit(it) }
-            return out.take(5)
+            addQuery(title)
+            altTitles.forEach { addQuery(it) }
+            addFallbackBases(title)
+            altTitles.forEach { addFallbackBases(it) }
+            return out.take(6)
         }
 
         if (isAnime) {
-            addWithColonSplit(title)
-            altTitles.firstOrNull()?.let { addWithColonSplit(it) }
-            return out.take(3)
+            addQuery(title)
+            altTitles.firstOrNull()?.let { addQuery(it) }
+            addFallbackBases(title)
+            altTitles.firstOrNull()?.let { addFallbackBases(it) }
+            return out.take(4)
         }
 
         addQuery(title)
@@ -442,9 +715,23 @@ class CatalogoGeneralProvider(
         return out.take(2)
     }
 
-    private fun stripAnimeSuffixes(name: String): String {
+    private val latinoTagRegex = Regex("""\b(?:audio\s+latino|latino|lat)\b""", RegexOption.IGNORE_CASE)
+    private val dubbedTagRegex = Regex("""\b(?:doblado|doblada|doblaje|dub|dubbed|castellano)\b""", RegexOption.IGNORE_CASE)
+    private val subbedTagRegex = Regex("""\b(?:sub\s+espanol|subtitulado|subtitulada|subbed|sub)\b""", RegexOption.IGNORE_CASE)
+
+    private fun languageRank(name: String): Int {
+        val clean = stripAccents(name)
+        return when {
+            latinoTagRegex.containsMatchIn(clean) -> 3
+            dubbedTagRegex.containsMatchIn(clean) -> 2
+            subbedTagRegex.containsMatchIn(clean) -> 0
+            else -> 1
+        }
+    }
+
+    private fun stripVariantSuffixes(name: String): String {
         return Regex(
-            """\b(?:audio\s+latino|latino|castellano|sub\s+espanol|subtitulado|espanol|sub|dub)\b""",
+            """\b(?:audio\s+latino|latino|lat|castellano|doblado|doblada|doblaje|sub\s+espanol|subtitulado|subtitulada|espanol|dubbed|subbed|sub|dub|4k|2160p|1080p|720p|480p|full\s*hd|hd|uhd)\b""",
             RegexOption.IGNORE_CASE,
         ).replace(stripAccents(name), " ")
     }
@@ -459,16 +746,39 @@ class CatalogoGeneralProvider(
     private fun detectSeasonNumber(name: String): Int? {
         val clean = stripAccents(name).lowercase(Locale.US)
         Regex("""(?:season|temporada)\s*(\d+)""").find(clean)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
-        Regex("""(\d+)(?:nd|rd|th)\s+season""").find(clean)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
+        Regex("""(\d+)(?:st|nd|rd|th)\s+season""").find(clean)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
         Regex("""\bs(\d+)\b""").find(clean)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
-        val roman = Regex("""(?:^|[\s:])(ii|iii|iv|v)(?:[\s:]|$)""").find(clean)?.groupValues?.get(1)
+        val roman = Regex("""(?:^|[\s:])(ii|iii|iv|v|vi)(?:[\s:]|$)""").find(clean)?.groupValues?.get(1)
         return when (roman) {
             "ii" -> 2
             "iii" -> 3
             "iv" -> 4
             "v" -> 5
+            "vi" -> 6
             else -> null
         }
+    }
+
+    private fun selectDiverseVariants(
+        ranked: List<Pair<SearchResponse, Boolean>>,
+        maxCount: Int,
+        preferDubAndAlt: Boolean,
+    ): List<Pair<SearchResponse, Boolean>> {
+        val unique = ranked.distinctBy { it.first.url }
+        if (unique.size <= maxCount) return unique
+        if (maxCount <= 1) return unique.take(1)
+
+        val picked = mutableListOf(unique.first())
+        val firstRank = languageRank(unique.first().first.name)
+
+        val alternate = if (preferDubAndAlt && firstRank >= 2) {
+            unique.drop(1).firstOrNull { languageRank(it.first.name) <= 1 }
+        } else {
+            unique.drop(1).firstOrNull { languageRank(it.first.name) != firstRank }
+        } ?: unique[1]
+
+        picked.add(alternate)
+        return picked.take(maxCount)
     }
 
     private suspend fun searchMatches(
@@ -480,13 +790,20 @@ class CatalogoGeneralProvider(
         isTv: Boolean,
         isAnime: Boolean,
         season: Int?,
+        exactEntry: Boolean = false,
     ): List<CandidateMatch> {
         val isAnimeApi = api.isAnimeOnlyProvider()
         val timeoutMs = if (isAnime || isAnimeApi) animeSearchTimeoutMs else providerSearchTimeoutMs
         return try {
             withTimeout(timeoutMs) {
                 val queries = searchQueriesFor(title, altTitles, isAnime, isAnimeApi)
-                val allMatchNames = queries.map { filterName(it) }.filter { it.isNotBlank() }.toSet()
+                val fullMatchNames = (listOf(title) + altTitles)
+                    .map { filterName(it) }
+                    .filter { it.isNotBlank() }
+                    .toSet()
+                val allMatchNames = (queries.map { filterName(it) } + matchName)
+                    .filter { it.isNotBlank() }
+                    .toSet()
                 val hasColon = title.contains(':') || altTitles.any { it.contains(':') }
                 val baseTokens = queries
                     .firstOrNull { it.length < title.length && title.startsWith(it, ignoreCase = true) }
@@ -498,42 +815,54 @@ class CatalogoGeneralProvider(
                     val candidates = searchResult.items.filter { it.typeOk(isTv) }
                     if (candidates.isEmpty()) continue
 
-                    val queryMatchName = filterName(query)
-
-                    val exact = candidates.firstOrNull {
-                        val comp = comparableName(it.name)
-                        (comp.equals(matchName, ignoreCase = true) || comp.equals(queryMatchName, ignoreCase = true)) &&
-                            it.yearOk(searchYear)
-                    } ?: candidates.firstOrNull {
-                        val comp = comparableName(it.name)
-                        comp.equals(matchName, ignoreCase = true) || comp.equals(queryMatchName, ignoreCase = true)
-                    }
-                    if (exact != null && (!isAnime || !isAnimeCandidate(exact))) {
-                        return@withTimeout listOf(CandidateMatch(api, exact, seasonSpecific = false))
-                    }
-
                     val animeCandidates = if (isAnime) candidates.filter { isAnimeCandidate(it) } else emptyList()
                     val pool = if (animeCandidates.isNotEmpty()) animeCandidates else candidates
                     val queryTokens = normalizedTokens(query)
 
                     val matched = pool.filter { item ->
-                        val cleaned = comparableName(stripAnimeSuffixes(item.name))
+                        val rawComp = comparableName(item.name)
+                        if (allMatchNames.any { rawComp.equals(it, ignoreCase = true) }) return@filter true
+                        val cleaned = comparableName(stripVariantSuffixes(item.name))
                         if (allMatchNames.any { cleaned.equals(it, ignoreCase = true) }) return@filter true
                         val allowPrefix = isAnime && (isAnimeCandidate(item) || isAnimeApi || (isTv && hasColon))
                         if (!allowPrefix) return@filter false
-                        val itemTokens = normalizedTokens(stripAnimeSuffixes(item.name))
+                        val itemTokens = normalizedTokens(stripVariantSuffixes(item.name))
                         val refTokens = when {
                             queryTokens.size >= 2 || (queryTokens.size == 1 && queryTokens[0].length >= 6) -> queryTokens
                             baseTokens.size >= 2 || (baseTokens.size == 1 && baseTokens[0].length >= 6) -> baseTokens
                             else -> return@filter false
                         }
                         itemTokens.size >= refTokens.size && itemTokens.take(refTokens.size) == refTokens
-                    }
+                    }.distinctBy { it.url }
 
                     if (matched.isNotEmpty()) {
                         if (!isTv) {
-                            val picked = matched.firstOrNull { it.yearOk(searchYear) } ?: matched.first()
-                            return@withTimeout listOf(CandidateMatch(api, picked, seasonSpecific = false))
+                            val yearFiltered = if (searchYear != null) {
+                                matched.filter { it.yearOk(searchYear) }.ifEmpty { matched }
+                            } else {
+                                matched
+                            }
+                            val ranked = yearFiltered
+                                .sortedWith(
+                                    compareByDescending<SearchResponse> { languageRank(it.name) }
+                                        .thenByDescending { it.yearOk(searchYear) }
+                                )
+                                .map { it to false }
+
+                            val picked = selectDiverseVariants(
+                                ranked = ranked,
+                                maxCount = maxCandidatesPerProvider,
+                                preferDubAndAlt = isAnime || isAnimeApi,
+                            )
+                            return@withTimeout picked.map { (item, isSeasonMatch) ->
+                                CandidateMatch(
+                                    api = api,
+                                    searchResponse = item,
+                                    seasonSpecific = isSeasonMatch,
+                                    fromAnimeProvider = isAnimeApi,
+                                    languageRank = languageRank(item.name),
+                                )
+                            }
                         }
 
                         val nonOva = matched.filterNot {
@@ -541,8 +870,18 @@ class CatalogoGeneralProvider(
                                 .containsMatchIn(it.name)
                         }.ifEmpty { matched }
 
+                        fun matchesExactTitle(item: SearchResponse): Boolean {
+                            val rawComp = comparableName(item.name)
+                            val cleanComp = comparableName(stripVariantSuffixes(item.name))
+                            return fullMatchNames.any {
+                                rawComp.equals(it, ignoreCase = true) || cleanComp.equals(it, ignoreCase = true)
+                            }
+                        }
+
                         val selected: List<Pair<SearchResponse, Boolean>> = if (season != null && season > 1) {
-                            val bySeason = nonOva.filter { detectSeasonNumber(it.name) == season }
+                            val bySeason = nonOva.filter {
+                                detectSeasonNumber(it.name) == season || (exactEntry && matchesExactTitle(it))
+                            }
                             if (bySeason.isNotEmpty()) {
                                 bySeason.map { it to true }
                             } else {
@@ -550,28 +889,49 @@ class CatalogoGeneralProvider(
                                     .map { it to false }
                             }
                         } else {
-                            nonOva.filter {
-                                val s = detectSeasonNumber(it.name)
-                                s == null || s == 1
-                            }.ifEmpty { nonOva }.map { it to false }
+                            val exactArc = if (exactEntry) nonOva.filter { matchesExactTitle(it) } else emptyList()
+                            if (exactArc.isNotEmpty()) {
+                                exactArc.map { it to (detectSeasonNumber(it.name) != null || hasColon) }
+                            } else {
+                                nonOva.filter {
+                                    val s = detectSeasonNumber(it.name)
+                                    s == null || s == 1
+                                }.ifEmpty { nonOva }.map { it to false }
+                            }
                         }
 
-                        val maxPerProvider = if (isAnime || isAnimeApi) 2 else 1
-                        val ranked = selected
+                        val yearFiltered = if (searchYear != null) {
+                            selected.filter { (item, _) -> item.yearOk(searchYear) }.ifEmpty { selected }
+                        } else {
+                            selected
+                        }
+
+                        val ranked = yearFiltered
                             .sortedWith(
                                 compareByDescending<Pair<SearchResponse, Boolean>> { (item, _) ->
-                                    Regex("""\blatino\b""", RegexOption.IGNORE_CASE).containsMatchIn(item.name)
+                                    languageRank(item.name)
                                 }.thenBy { (item, _) ->
                                     Regex("""\b(?:part|parte)\s*2\b""", RegexOption.IGNORE_CASE).containsMatchIn(item.name)
                                 }.thenByDescending { (item, _) ->
                                     item.yearOk(searchYear)
                                 }
                             )
-                            .take(maxPerProvider)
 
-                        if (ranked.isNotEmpty()) {
-                            return@withTimeout ranked.map { (item, isSeasonMatch) ->
-                                CandidateMatch(api, item, seasonSpecific = isSeasonMatch)
+                        val picked = selectDiverseVariants(
+                            ranked = ranked,
+                            maxCount = maxCandidatesPerProvider,
+                            preferDubAndAlt = isAnime || isAnimeApi,
+                        )
+
+                        if (picked.isNotEmpty()) {
+                            return@withTimeout picked.map { (item, isSeasonMatch) ->
+                                CandidateMatch(
+                                    api = api,
+                                    searchResponse = item,
+                                    seasonSpecific = isSeasonMatch,
+                                    fromAnimeProvider = isAnimeApi,
+                                    languageRank = languageRank(item.name),
+                                )
                             }
                         }
                     }
@@ -588,11 +948,18 @@ class CatalogoGeneralProvider(
         }
     }
 
-    private suspend fun loadMatch(candidate: CandidateMatch): SearchMatch? {
+    private suspend fun loadMatch(candidate: CandidateMatch, isAnime: Boolean): SearchMatch? {
+        val timeoutMs = if (isAnime || candidate.fromAnimeProvider) animeLoadTimeoutMs else providerSearchTimeoutMs
         return try {
-            withTimeout(providerSearchTimeoutMs) {
+            withTimeout(timeoutMs) {
                 val loaded = candidate.api.load(candidate.searchResponse.url) ?: return@withTimeout null
-                SearchMatch(candidate.api.name, loaded, candidate.seasonSpecific)
+                SearchMatch(
+                    providerName = candidate.api.name,
+                    loaded = loaded,
+                    seasonSpecific = candidate.seasonSpecific,
+                    fromAnimeProvider = candidate.fromAnimeProvider,
+                    languageRank = candidate.languageRank,
+                )
             }
         } catch (e: TimeoutCancellationException) {
             null
@@ -604,6 +971,45 @@ class CatalogoGeneralProvider(
         }
     }
 
+    private fun episodeListCoversRequest(
+        episodes: List<Episode>,
+        season: Int?,
+        episode: Int?,
+        absolute: Int?,
+    ): Boolean {
+        if (episodes.isEmpty()) return false
+        if (season != null && episodes.any { it.season == season }) return true
+        val distinctSeasons = episodes.mapNotNull { it.season }.distinct()
+        if (distinctSeasons.size <= 1) {
+            val absEp = absolute?.plus(1)
+            if (absEp != null) {
+                if (episodes.any { it.episode == absEp } || episodes.size >= absEp) return true
+                if (season != null && season > 1 && episode != null && episode >= absEp && episode - absEp <= 20) {
+                    if (episodes.any { it.episode == episode }) return true
+                }
+            }
+            if (season == 1 && episode != null && (episodes.any { it.episode == episode } || episodes.size >= episode)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun SearchMatch.canServeTvEpisode(
+        season: Int?,
+        episode: Int?,
+        absolute: Int?,
+    ): Boolean {
+        if (seasonSpecific) return false
+        return when (val resp = loaded) {
+            is TvSeriesLoadResponse -> episodeListCoversRequest(resp.episodes, season, episode, absolute)
+            is AnimeLoadResponse -> extractAnimeEpisodes(resp).any {
+                episodeListCoversRequest(it, season, episode, absolute)
+            }
+            else -> false
+        }
+    }
+
     private suspend fun findMatches(
         title: String,
         altTitles: List<String>,
@@ -612,43 +1018,92 @@ class CatalogoGeneralProvider(
         isTv: Boolean,
         isAnime: Boolean,
         season: Int? = null,
+        episode: Int? = null,
+        absolute: Int? = null,
+        exactEntry: Boolean = false,
     ): List<SearchMatch> {
-        val key = "$isTv|$isAnime|$matchName|$searchYear|$season|${filter.signature()}"
+        val seasonKey = "$isTv|$isAnime|$exactEntry|$matchName|$searchYear|$season|${filter.signature()}"
+        val baseKey = "$isTv|$isAnime|$matchName|$searchYear|all|${filter.signature()}"
         val now = System.currentTimeMillis()
-        searchCache[key]?.let { if (now - it.timestamp < searchCacheMs) return it.matches }
+        searchCache[seasonKey]?.let { if (now - it.timestamp < it.ttlMs) return it.matches }
+        if (isTv && season != null && !exactEntry) {
+            searchCache[baseKey]?.let { entry ->
+                if (now - entry.timestamp < entry.ttlMs &&
+                    entry.matches.any { it.canServeTvEpisode(season, episode, absolute) }
+                ) {
+                    return entry.matches
+                }
+            }
+        }
 
         val targetApis = if (isAnime) {
-            validApis
+            validApis.sortedByDescending { it.isAnimeOnlyProvider() }
         } else {
             validApis.filterNot { it.isAnimeOnlyProvider() }
         }
         if (targetApis.isEmpty()) return emptyList()
 
-        var complete = true
+        val hasAnimeProviders = isAnime && targetApis.any { it.isAnimeOnlyProvider() }
+        val collected = Collections.synchronizedList(mutableListOf<SearchMatch>())
         val loads = AtomicInteger(0)
+        val generalLoads = AtomicInteger(0)
         val deadlineMs = if (isAnime) animeFindMatchesDeadlineMs else findMatchesDeadlineMs
-        val matches = withTimeoutOrNull(deadlineMs) {
+
+        val completed = withTimeoutOrNull(deadlineMs) {
             targetApis.amap { api ->
-                val candidates = searchMatches(api, title, altTitles, matchName, searchYear, isTv, isAnime, season)
+                val isAnimeApi = api.isAnimeOnlyProvider()
+                val candidates = searchMatches(
+                    api = api,
+                    title = title,
+                    altTitles = altTitles,
+                    matchName = matchName,
+                    searchYear = searchYear,
+                    isTv = isTv,
+                    isAnime = isAnime,
+                    season = season,
+                    exactEntry = exactEntry,
+                )
                 candidates.amap { candidate ->
-                    if (loads.incrementAndGet() > maxLoadsForFallback) return@amap null
-                    loadMatch(candidate)
-                }.filterNotNull()
-            }.flatten()
-        } ?: run {
-            complete = false
-            emptyList()
+                    if (hasAnimeProviders && !isAnimeApi) {
+                        if (generalLoads.incrementAndGet() > maxGeneralLoadsForAnime) return@amap
+                    }
+                    if (loads.incrementAndGet() > maxLoadsForFallback) return@amap
+                    val loaded = loadMatch(candidate, isAnime)
+                    if (loaded != null) {
+                        collected.add(loaded)
+                    }
+                }
+            }
+            true
+        } ?: false
+
+        val snapshot = synchronized(collected) { collected.toList() }
+        val ordered = if (isAnime) {
+            snapshot.sortedWith(
+                compareByDescending<SearchMatch> { it.fromAnimeProvider }
+                    .thenByDescending { it.languageRank }
+            )
+        } else {
+            snapshot.sortedByDescending { it.languageRank }
         }
+        val result = ordered.take(maxMatchesForFallback)
 
-        val result = matches.take(maxMatchesForFallback)
-
-        if (complete) {
-            searchCache[key] = SearchCacheEntry(now, result)
+        if (completed || result.isNotEmpty()) {
+            val ttl = if (completed) searchCacheMs else partialSearchCacheMs
+            val storeAsBase = isTv &&
+                !exactEntry &&
+                season != null &&
+                result.isNotEmpty() &&
+                result.none { it.seasonSpecific } &&
+                result.any { it.canServeTvEpisode(season, episode, absolute) }
+            val cacheKey = if (storeAsBase) baseKey else seasonKey
+            searchCache[cacheKey] = SearchCacheEntry(now, ttl, result)
             if (searchCache.size > maxSearchRamEntries) {
                 synchronized(searchCache) {
                     val it = searchCache.entries.iterator()
                     while (it.hasNext()) {
-                        if (now - it.next().value.timestamp >= searchCacheMs) it.remove()
+                        val entry = it.next().value
+                        if (now - entry.timestamp >= entry.ttlMs) it.remove()
                     }
                     if (searchCache.size > maxSearchRamEntries) {
                         val toDrop = searchCache.entries
@@ -681,6 +1136,20 @@ class CatalogoGeneralProvider(
         for (i in 0 until maxOf(first.size, second.size)) {
             first.getOrNull(i)?.let { out.add(it) }
             second.getOrNull(i)?.let { out.add(it) }
+        }
+        return out
+    }
+
+    private fun <T> interleaveMany(lists: List<List<T>>): List<T> {
+        val nonEmpty = lists.filter { it.isNotEmpty() }
+        if (nonEmpty.isEmpty()) return emptyList()
+        if (nonEmpty.size == 1) return nonEmpty[0]
+        val maxSize = nonEmpty.maxOf { it.size }
+        val out = ArrayList<T>(nonEmpty.sumOf { it.size })
+        for (i in 0 until maxSize) {
+            for (list in nonEmpty) {
+                list.getOrNull(i)?.let { out.add(it) }
+            }
         }
         return out
     }
@@ -750,6 +1219,151 @@ class CatalogoGeneralProvider(
             return tmdbDiscover(path, page, extraParams, cacheOnDisk = page == 1)
         }
         return results
+    }
+
+    private suspend fun aniListPost(
+        cacheKey: String,
+        query: String,
+        variables: Map<String, Any?>,
+        cacheOnDisk: Boolean,
+    ): String? {
+        val fullKey = "anilist|$cacheKey"
+        val now = System.currentTimeMillis()
+        tmdbCache[fullKey]?.let { if (now - it.timestamp < tmdbCacheMs) return it.body }
+        readCacheFile(fullKey, tmdbDiskCacheMs)?.let { body ->
+            putTmdbRamCache(fullKey, body, now)
+            return body
+        }
+
+        val cleanVars = variables.filterValues { it != null }
+        val payload = mapOf(
+            "query" to query,
+            "variables" to cleanVars,
+        ).toJson()
+
+        val response = app.post(
+            url = ANILIST_API_URL,
+            headers = mapOf(
+                "Content-Type" to "application/json",
+                "Accept" to "application/json",
+            ),
+            json = payload,
+        )
+        if (response.code !in 200..299) return null
+        val body = response.text
+        if (!body.contains("\"data\"")) return null
+        if (!body.contains("\"errors\"")) {
+            putTmdbRamCache(fullKey, body, now)
+            if (cacheOnDisk) writeCacheFile(fullKey, body)
+        }
+        return body
+    }
+
+    private suspend fun aniListDiscover(
+        page: Int,
+        perPage: Int,
+        variables: Map<String, Any?>,
+        cacheOnDisk: Boolean = page == 1,
+    ): List<AniListMedia> {
+        val fullVars = LinkedHashMap<String, Any?>()
+        fullVars["page"] = page
+        fullVars["perPage"] = perPage
+        variables.forEach { (k, v) -> if (v != null) fullVars[k] = v }
+        val cacheKey = "discover|${fullVars.toSortedMap()}"
+        val body = aniListPost(cacheKey, ANILIST_DISCOVER_QUERY, fullVars, cacheOnDisk) ?: return emptyList()
+        return parseJson<AniListPageEnvelope>(body).data?.page?.media.orEmpty()
+    }
+
+    private suspend fun aniListSearchByTitle(
+        query: String,
+        page: Int,
+        perPage: Int = 20,
+    ): List<AniListMedia> {
+        return aniListDiscover(
+            page = page,
+            perPage = perPage,
+            variables = mapOf(
+                "sort" to listOf("SEARCH_MATCH", "POPULARITY_DESC"),
+                "formatIn" to listOf("TV", "ONA", "MOVIE"),
+                "statusIn" to listOf("FINISHED", "RELEASING"),
+                "genreNotIn" to listOf("Hentai"),
+                "search" to query,
+            ),
+            cacheOnDisk = false,
+        )
+    }
+
+    private suspend fun aniListDiscoverDaily(
+        page: Int,
+        rowKey: String,
+        variables: Map<String, Any?>,
+        maxCycles: Int = 5,
+        perPage: Int = 16,
+    ): List<AniListMedia> {
+        val targetPage = rotatedPage(page, rowKey, maxCycles)
+        val results = aniListDiscover(targetPage, perPage, variables, cacheOnDisk = page == 1)
+        if (results.isEmpty() && targetPage != page) {
+            return aniListDiscover(page, perPage, variables, cacheOnDisk = page == 1)
+        }
+        return results
+    }
+
+    private suspend fun aniListMediaDetails(id: Int): AniListMedia? {
+        val body = aniListPost(
+            cacheKey = "media|$id",
+            query = ANILIST_DETAIL_QUERY,
+            variables = mapOf("id" to id),
+            cacheOnDisk = true,
+        ) ?: return null
+        return parseJson<AniListMediaEnvelope>(body).data?.media
+    }
+
+    private fun cleanAniListDescription(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        return raw
+            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""<[^>]+>"""), "")
+            .replace(Regex("""\n{3,}"""), "\n\n")
+            .trim()
+            .takeIf { it.isNotBlank() }
+    }
+
+    private fun AniListMedia.toGeneralSearchResponse(
+        preferLandscape: Boolean = false,
+    ): SearchResponse? {
+        val display = displayTitle
+        if (display.isBlank()) return null
+        val id = this.id ?: return null
+
+        val isTv = !isMovie
+        val data = CatalogoGeneralData(
+            id = id,
+            isTv = isTv,
+            title = display,
+            year = year,
+            source = SOURCE_ANILIST,
+        ).toJson()
+
+        val poster = if (preferLandscape) {
+            bannerImage ?: coverImage?.extraLarge ?: coverImage?.large
+        } else {
+            coverImage?.large ?: coverImage?.extraLarge
+        }
+        val score = Score.from10(averageScore?.div(10.0))
+
+        return if (isTv) {
+            newTvSeriesSearchResponse(display, data, TvType.TvSeries, fix = false) {
+                this.posterUrl = poster
+                this.year = this@toGeneralSearchResponse.year
+                this.score = score
+            }
+        } else {
+            newMovieSearchResponse(display, data, TvType.Movie, fix = false) {
+                this.posterUrl = poster
+                this.year = this@toGeneralSearchResponse.year
+                this.score = score
+            }
+        }
     }
 
     private data class SpecialTheme(
@@ -892,7 +1506,7 @@ class CatalogoGeneralProvider(
         mainPage("hechos_reales", "Basado en Hechos Reales", false),
         mainPage("joyas_ocultas", "Joyas Ocultas", false),
         mainPage("animacion_adulta", "Animación Adulta", false),
-        mainPage("anime_seinen", "Anime de Acción y Seinen", false),
+        mainPage("anime_seinen", "Anime: Shonen, Acción y Seinen", false),
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
@@ -900,6 +1514,61 @@ class CatalogoGeneralProvider(
         val key = request.data
         val recentMode = isRecentMode(key)
         var rowTitle = request.name
+
+        if (key == "anime_seinen") {
+            val sort = listOf(if (recentMode) "POPULARITY_DESC" else "SCORE_DESC")
+            val cycles = if (recentMode) 4 else 5
+            val aniListRaw = bothRows(
+                {
+                    aniListDiscoverDaily(
+                        page = page,
+                        rowKey = "${key}_al_shonen_${if (recentMode) "pop" else "top"}",
+                        variables = mapOf(
+                            "sort" to sort,
+                            "formatIn" to listOf("TV", "ONA"),
+                            "statusIn" to listOf("FINISHED", "RELEASING"),
+                            "tagIn" to listOf("Shounen"),
+                            "genreIn" to listOf("Action", "Adventure", "Fantasy"),
+                            "genreNotIn" to listOf("Hentai"),
+                            "countryOfOrigin" to "JP",
+                            "averageScoreGreater" to 70,
+                            "popularityGreater" to 20_000,
+                        ),
+                        maxCycles = cycles,
+                        perPage = 16,
+                    )
+                },
+                {
+                    aniListDiscoverDaily(
+                        page = page,
+                        rowKey = "${key}_al_seinen_${if (recentMode) "pop" else "top"}",
+                        variables = mapOf(
+                            "sort" to sort,
+                            "formatIn" to listOf("TV", "ONA"),
+                            "statusIn" to listOf("FINISHED", "RELEASING"),
+                            "tagIn" to listOf("Seinen"),
+                            "genreNotIn" to listOf("Hentai", "Slice of Life"),
+                            "countryOfOrigin" to "JP",
+                            "averageScoreGreater" to 72,
+                            "popularityGreater" to 15_000,
+                        ),
+                        maxCycles = cycles,
+                        perPage = 16,
+                    )
+                },
+            )
+            if (aniListRaw.isNotEmpty()) {
+                val ordered = aniListRaw
+                    .distinctBy { it.id ?: it.displayTitle }
+                    .take(maxRowItems)
+                    .slotShuffle(key, page)
+                val results = ordered.mapNotNull { it.toGeneralSearchResponse(horizontal) }
+                return newHomePageResponse(
+                    HomePageList(rowTitle, results, horizontal),
+                    hasNext = results.isNotEmpty() && aniListRaw.size >= 16,
+                )
+            }
+        }
 
         val raw = when (key) {
             "estrenos_digitales" -> tmdbDiscover(
@@ -923,7 +1592,7 @@ class CatalogoGeneralProvider(
                         page,
                         mxDigitalMovieParams + mapOf(
                             "sort_by" to "popularity.desc",
-                            "release_date.lte" to daysAgoIso(21),
+                            "release_date.lte" to daysAgoIso(15),
                             "vote_count.gte" to "50",
                         )
                     )
@@ -1417,21 +2086,43 @@ class CatalogoGeneralProvider(
                 },
             )
 
-            "anime_seinen" -> tmdbDiscoverDaily(
-                "/discover/tv",
-                page,
-                "${key}_${if (recentMode) "pop" else "top"}",
-                mapOf(
-                    "sort_by" to if (recentMode) "popularity.desc" else "vote_average.desc",
-                    "with_genres" to "16",
-                    "with_original_language" to "ja",
-                    "without_genres" to "10762",
-                    "watch_region" to "MX",
-                    "with_watch_providers" to "8|283",
-                    "vote_average.gte" to "7.2",
-                    "vote_count.gte" to "200",
-                ),
-                maxCycles = if (recentMode) 3 else 5,
+            "anime_seinen" -> bothRows(
+                {
+                    tmdbDiscoverDaily(
+                        "/discover/tv",
+                        page,
+                        "${key}_shonen_${if (recentMode) "pop" else "top"}",
+                        mapOf(
+                            "sort_by" to if (recentMode) "popularity.desc" else "vote_average.desc",
+                            "with_genres" to "16,10759",
+                            "with_original_language" to "ja",
+                            "without_genres" to "10762",
+                            "watch_region" to "MX",
+                            "with_watch_providers" to "8|283|119|337",
+                            "vote_average.gte" to "7.2",
+                            "vote_count.gte" to "200",
+                        ),
+                        maxCycles = if (recentMode) 3 else 5,
+                    )
+                },
+                {
+                    tmdbDiscoverDaily(
+                        "/discover/tv",
+                        page,
+                        "${key}_seinen_${if (recentMode) "pop" else "top"}",
+                        mapOf(
+                            "sort_by" to if (recentMode) "popularity.desc" else "vote_average.desc",
+                            "with_genres" to "16",
+                            "with_original_language" to "ja",
+                            "without_genres" to "10762,35,10751",
+                            "watch_region" to "MX",
+                            "with_watch_providers" to "8|283|119|337",
+                            "vote_average.gte" to "7.4",
+                            "vote_count.gte" to "200",
+                        ),
+                        maxCycles = if (recentMode) 3 else 5,
+                    )
+                },
             )
 
             else -> emptyList()
@@ -1443,29 +2134,826 @@ class CatalogoGeneralProvider(
 
         return newHomePageResponse(
             HomePageList(rowTitle, results, horizontal),
-            hasNext = results.isNotEmpty()
+            hasNext = results.isNotEmpty() && raw.size >= 20
         )
     }
 
+    private enum class SearchGenre(
+        val movieId: Int?,
+        val tvIds: List<Int>,
+        val aniListGenre: String? = null,
+        val aniListTag: String? = null,
+    ) {
+        ACTION(28, listOf(10759), aniListGenre = "Action"),
+        ADVENTURE(12, listOf(10759), aniListGenre = "Adventure"),
+        ANIMATION(16, listOf(16)),
+        COMEDY(35, listOf(35), aniListGenre = "Comedy"),
+        CRIME(80, listOf(80), aniListTag = "Crime"),
+        DOCUMENTARY(99, listOf(99)),
+        DRAMA(18, listOf(18), aniListGenre = "Drama"),
+        FAMILY(10751, listOf(10751)),
+        KIDS(10751, listOf(10762), aniListTag = "Kids"),
+        FANTASY(14, listOf(10765), aniListGenre = "Fantasy"),
+        HISTORY(36, listOf(10768), aniListTag = "Historical"),
+        HORROR(27, emptyList(), aniListGenre = "Horror"),
+        MUSIC(10402, listOf(18), aniListGenre = "Music"),
+        MYSTERY(9648, listOf(9648), aniListGenre = "Mystery"),
+        ROMANCE(10749, listOf(18), aniListGenre = "Romance"),
+        SCIFI(878, listOf(10765), aniListGenre = "Sci-Fi"),
+        THRILLER(53, listOf(9648), aniListGenre = "Thriller"),
+        WAR(10752, listOf(10768), aniListTag = "War"),
+        WESTERN(37, listOf(37)),
+        REALITY(null, listOf(10764)),
+        SOAP(null, listOf(10766)),
+    }
+
+    private val searchGenreAliases = mapOf(
+        "accion" to SearchGenre.ACTION,
+        "action" to SearchGenre.ACTION,
+        "aventura" to SearchGenre.ADVENTURE,
+        "aventuras" to SearchGenre.ADVENTURE,
+        "adventure" to SearchGenre.ADVENTURE,
+        "animacion" to SearchGenre.ANIMATION,
+        "animada" to SearchGenre.ANIMATION,
+        "animadas" to SearchGenre.ANIMATION,
+        "animado" to SearchGenre.ANIMATION,
+        "animados" to SearchGenre.ANIMATION,
+        "animation" to SearchGenre.ANIMATION,
+        "dibujos" to SearchGenre.ANIMATION,
+        "comedia" to SearchGenre.COMEDY,
+        "comedias" to SearchGenre.COMEDY,
+        "comedy" to SearchGenre.COMEDY,
+        "humor" to SearchGenre.COMEDY,
+        "crimen" to SearchGenre.CRIME,
+        "crimenes" to SearchGenre.CRIME,
+        "crime" to SearchGenre.CRIME,
+        "mafia" to SearchGenre.CRIME,
+        "policial" to SearchGenre.CRIME,
+        "policiales" to SearchGenre.CRIME,
+        "policiaca" to SearchGenre.CRIME,
+        "policiacas" to SearchGenre.CRIME,
+        "policiaco" to SearchGenre.CRIME,
+        "policiacos" to SearchGenre.CRIME,
+        "documental" to SearchGenre.DOCUMENTARY,
+        "documentales" to SearchGenre.DOCUMENTARY,
+        "documentary" to SearchGenre.DOCUMENTARY,
+        "docu" to SearchGenre.DOCUMENTARY,
+        "docus" to SearchGenre.DOCUMENTARY,
+        "drama" to SearchGenre.DRAMA,
+        "dramas" to SearchGenre.DRAMA,
+        "dramatica" to SearchGenre.DRAMA,
+        "dramaticas" to SearchGenre.DRAMA,
+        "dramatico" to SearchGenre.DRAMA,
+        "dramaticos" to SearchGenre.DRAMA,
+        "familia" to SearchGenre.FAMILY,
+        "familiar" to SearchGenre.FAMILY,
+        "familiares" to SearchGenre.FAMILY,
+        "family" to SearchGenre.FAMILY,
+        "infantil" to SearchGenre.KIDS,
+        "infantiles" to SearchGenre.KIDS,
+        "ninos" to SearchGenre.KIDS,
+        "kids" to SearchGenre.KIDS,
+        "fantasia" to SearchGenre.FANTASY,
+        "fantasias" to SearchGenre.FANTASY,
+        "fantastica" to SearchGenre.FANTASY,
+        "fantasticas" to SearchGenre.FANTASY,
+        "fantastico" to SearchGenre.FANTASY,
+        "fantasticos" to SearchGenre.FANTASY,
+        "fantasy" to SearchGenre.FANTASY,
+        "historia" to SearchGenre.HISTORY,
+        "historica" to SearchGenre.HISTORY,
+        "historicas" to SearchGenre.HISTORY,
+        "historico" to SearchGenre.HISTORY,
+        "historicos" to SearchGenre.HISTORY,
+        "history" to SearchGenre.HISTORY,
+        "epica" to SearchGenre.HISTORY,
+        "epicas" to SearchGenre.HISTORY,
+        "epico" to SearchGenre.HISTORY,
+        "epicos" to SearchGenre.HISTORY,
+        "terror" to SearchGenre.HORROR,
+        "horror" to SearchGenre.HORROR,
+        "miedo" to SearchGenre.HORROR,
+        "slasher" to SearchGenre.HORROR,
+        "slashers" to SearchGenre.HORROR,
+        "musica" to SearchGenre.MUSIC,
+        "musical" to SearchGenre.MUSIC,
+        "musicales" to SearchGenre.MUSIC,
+        "music" to SearchGenre.MUSIC,
+        "misterio" to SearchGenre.MYSTERY,
+        "misterios" to SearchGenre.MYSTERY,
+        "mystery" to SearchGenre.MYSTERY,
+        "detective" to SearchGenre.MYSTERY,
+        "detectives" to SearchGenre.MYSTERY,
+        "romance" to SearchGenre.ROMANCE,
+        "romances" to SearchGenre.ROMANCE,
+        "romantica" to SearchGenre.ROMANCE,
+        "romanticas" to SearchGenre.ROMANCE,
+        "romantico" to SearchGenre.ROMANCE,
+        "romanticos" to SearchGenre.ROMANCE,
+        "amor" to SearchGenre.ROMANCE,
+        "scifi" to SearchGenre.SCIFI,
+        "ficcion" to SearchGenre.SCIFI,
+        "futurista" to SearchGenre.SCIFI,
+        "futuristas" to SearchGenre.SCIFI,
+        "thriller" to SearchGenre.THRILLER,
+        "thrillers" to SearchGenre.THRILLER,
+        "suspenso" to SearchGenre.THRILLER,
+        "suspense" to SearchGenre.THRILLER,
+        "guerra" to SearchGenre.WAR,
+        "guerras" to SearchGenre.WAR,
+        "belica" to SearchGenre.WAR,
+        "belicas" to SearchGenre.WAR,
+        "belico" to SearchGenre.WAR,
+        "belicos" to SearchGenre.WAR,
+        "war" to SearchGenre.WAR,
+        "western" to SearchGenre.WESTERN,
+        "westerns" to SearchGenre.WESTERN,
+        "vaquero" to SearchGenre.WESTERN,
+        "vaqueros" to SearchGenre.WESTERN,
+        "oeste" to SearchGenre.WESTERN,
+        "reality" to SearchGenre.REALITY,
+        "realities" to SearchGenre.REALITY,
+        "novela" to SearchGenre.SOAP,
+        "novelas" to SearchGenre.SOAP,
+        "telenovela" to SearchGenre.SOAP,
+        "telenovelas" to SearchGenre.SOAP,
+    )
+
+    private val aniListTagAliases = mapOf(
+        "shonen" to "Shounen",
+        "shounen" to "Shounen",
+        "seinen" to "Seinen",
+        "isekai" to "Isekai",
+        "mecha" to "Mecha",
+    )
+
+    private val movieTypeWords = setOf("peli", "pelis", "pelicula", "peliculas", "cine", "movie", "movies")
+    private val tvTypeWords = setOf("serie", "series", "tv")
+    private val animeTypeWords = setOf("anime", "animes")
+    private val sortTopWords = setOf("top", "mejor", "mejores")
+    private val actorHintWords = setOf("actor", "actriz", "actores")
+    private val helpTriggerWords = setOf("ayuda", "help", "?", "guia", "comandos")
+    private val edgeConnectors = setOf("y", "e", "con", "en", "por", "para")
+    private val fillerOnlyWords = edgeConnectors + setOf("de", "del", "el", "la", "los", "las")
+
+    private val yearRangeRegex = Regex("""^(\d{4})-(\d{4})$""")
+    private val decadeRegex = Regex("""^(\d{2}|\d{4})s$""")
+    private val yearRegex = Regex("""^(\d{4})$""")
+
+    private data class ParsedSearch(
+        val wantMovie: Boolean,
+        val wantTv: Boolean,
+        val wantAnime: Boolean,
+        val genres: Set<SearchGenre>,
+        val aniListTags: Set<String>,
+        val startYear: Int?,
+        val endYear: Int?,
+        val topMode: Boolean,
+        val actorQuery: String?,
+    )
+
+    private fun buildSearchHelpCard(): SearchResponse {
+        val data = CatalogoGeneralData(
+            id = HELP_CARD_ID,
+            isTv = false,
+            title = "Guía de búsqueda con /",
+        ).toJson()
+        return newMovieSearchResponse("Guía de búsqueda con /", data, TvType.Movie, fix = false)
+    }
+
+    private fun buildSearchHelpLoadResponse(url: String): LoadResponse {
+        return newMovieLoadResponse(
+            name = "Guía de búsqueda con /",
+            url = url,
+            type = TvType.Movie,
+            dataUrl = HELP_DATA_TOKEN,
+        ) {
+            this.comingSoon = true
+            this.plot = SEARCH_HELP_TEXT
+            this.tags = listOf("Tipos", "Géneros", "AniList", "Años", "Top", "Actores")
+        }
+    }
+
+    private fun parseFilteredSearch(rawBody: String): ParsedSearch? {
+        val prepared = stripAccents(rawBody).lowercase(Locale.US)
+            .replace(Regex("""\bciencia\s+ficcion\b"""), "scifi")
+            .replace(Regex("""\bsci[\s-]+fi\b"""), "scifi")
+            .replace(Regex("""[,+&/]+"""), " ")
+            .trim()
+        if (prepared.isBlank()) return null
+
+        var wantMovie = false
+        var wantTv = false
+        var wantAnime = false
+        var topMode = false
+        val genres = LinkedHashSet<SearchGenre>()
+        val aniListTags = LinkedHashSet<String>()
+        var startYear: Int? = null
+        var endYear: Int? = null
+        val leftover = mutableListOf<String>()
+
+        fun addYearBounds(from: Int, to: Int) {
+            val lo = minOf(from, to)
+            val hi = maxOf(from, to)
+            startYear = startYear?.let { minOf(it, lo) } ?: lo
+            endYear = endYear?.let { maxOf(it, hi) } ?: hi
+        }
+
+        for (token in prepared.split(Regex("""\s+""")).filter { it.isNotBlank() }) {
+            when {
+                token in movieTypeWords -> wantMovie = true
+                token in tvTypeWords -> wantTv = true
+                token in animeTypeWords -> wantAnime = true
+                token in sortTopWords -> topMode = true
+                token in actorHintWords -> Unit
+                aniListTagAliases.containsKey(token) -> aniListTags.add(aniListTagAliases.getValue(token))
+                searchGenreAliases.containsKey(token) -> genres.add(searchGenreAliases.getValue(token))
+                else -> {
+                    val rangeMatch = yearRangeRegex.matchEntire(token)
+                    val decadeMatch = decadeRegex.matchEntire(token)
+                    val yearMatch = yearRegex.matchEntire(token)
+                    when {
+                        rangeMatch != null -> {
+                            val y1 = rangeMatch.groupValues[1].toIntOrNull()
+                            val y2 = rangeMatch.groupValues[2].toIntOrNull()
+                            if (y1 != null && y2 != null && y1 in 1900..2100 && y2 in 1900..2100) {
+                                addYearBounds(y1, y2)
+                            } else {
+                                leftover.add(token)
+                            }
+                        }
+                        decadeMatch != null -> {
+                            val raw = decadeMatch.groupValues[1]
+                            val num = raw.toIntOrNull()
+                            val base = when {
+                                num == null -> null
+                                raw.length == 2 -> if (num >= 30) 1900 + num else 2000 + num
+                                num in 1900..2099 -> (num / 10) * 10
+                                else -> null
+                            }
+                            if (base != null) addYearBounds(base, base + 9) else leftover.add(token)
+                        }
+                        yearMatch != null -> {
+                            val y = yearMatch.groupValues[1].toIntOrNull()
+                            if (y != null && y in 1900..2100) addYearBounds(y, y) else leftover.add(token)
+                        }
+                        else -> leftover.add(token)
+                    }
+                }
+            }
+        }
+
+        while (leftover.isNotEmpty() && leftover.first() in edgeConnectors) leftover.removeAt(0)
+        while (leftover.isNotEmpty() && leftover.last() in edgeConnectors) leftover.removeAt(leftover.lastIndex)
+        if (leftover.size >= 3 && leftover.first() in setOf("de", "del")) leftover.removeAt(0)
+        if (leftover.all { it in fillerOnlyWords }) leftover.clear()
+
+        val actorQuery = leftover.joinToString(" ").takeIf { it.length >= 2 }
+
+        if (aniListTags.isNotEmpty()) {
+            wantAnime = true
+        } else if (!wantMovie && !wantTv && !wantAnime) {
+            if (genres.isNotEmpty() && genres.all { it.movieId == null }) {
+                wantTv = true
+            } else {
+                wantMovie = true
+            }
+        }
+
+        return ParsedSearch(
+            wantMovie = wantMovie,
+            wantTv = wantTv,
+            wantAnime = wantAnime,
+            genres = genres,
+            aniListTags = aniListTags,
+            startYear = startYear,
+            endYear = endYear,
+            topMode = topMode,
+            actorQuery = actorQuery,
+        )
+    }
+
+    private suspend fun discoverAniListForSearch(
+        parsed: ParsedSearch,
+        page: Int,
+        titleQuery: String?,
+        formats: List<String>,
+    ): List<AniListMedia> {
+        val aniGenres = parsed.genres.mapNotNull { it.aniListGenre }.distinct()
+        val aniTags = LinkedHashSet<String>().apply {
+            addAll(parsed.aniListTags)
+            parsed.genres.mapNotNullTo(this) { it.aniListTag }
+        }.toList()
+
+        val sort = when {
+            !titleQuery.isNullOrBlank() -> listOf("SEARCH_MATCH", "POPULARITY_DESC")
+            parsed.topMode -> listOf("SCORE_DESC")
+            else -> listOf("POPULARITY_DESC")
+        }
+
+        val variables = LinkedHashMap<String, Any?>()
+        variables["sort"] = sort
+        variables["formatIn"] = formats
+        variables["statusIn"] = listOf("FINISHED", "RELEASING")
+        variables["genreNotIn"] = listOf("Hentai")
+        if (titleQuery.isNullOrBlank()) {
+            variables["countryOfOrigin"] = "JP"
+            if (parsed.topMode && aniGenres.isEmpty() && aniTags.isEmpty() && parsed.startYear == null) {
+                variables["popularityGreater"] = 15_000
+            }
+        } else {
+            variables["search"] = titleQuery
+        }
+        if (aniGenres.isNotEmpty()) variables["genreIn"] = aniGenres
+        if (aniTags.isNotEmpty()) variables["tagIn"] = aniTags
+        parsed.startYear?.let { variables["startDateGreater"] = it * 10_000 }
+        parsed.endYear?.let { variables["startDateLesser"] = (it + 1) * 10_000 }
+
+        return aniListDiscover(
+            page = page,
+            perPage = 20,
+            variables = variables,
+            cacheOnDisk = false,
+        )
+    }
+
+    private suspend fun resolvePersonId(actorQuery: String): Int? {
+        return try {
+            val people = parseJson<TmdbPersonSearchResult>(
+                tmdbGet(
+                    "/search/person",
+                    mapOf("query" to actorQuery, "page" to "1"),
+                    cacheOnDisk = false,
+                )
+            ).results.orEmpty()
+            people.take(5)
+                .firstOrNull { it.knownForDepartment.equals("Acting", ignoreCase = true) && it.id != null }
+                ?.id
+                ?: people.firstOrNull { it.id != null }?.id
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logError(e)
+            null
+        }
+    }
+
+    private suspend fun discoverMoviesForSearch(
+        parsed: ParsedSearch,
+        page: Int,
+        personId: Int?,
+    ): List<TmdbGeneralResult> {
+        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+        val genreIds = LinkedHashSet<Int>()
+        parsed.genres.mapNotNullTo(genreIds) { it.movieId }
+
+        val startDate = parsed.startYear?.let { "$it-01-01" }
+        val rawEndDate = when {
+            parsed.endYear == null -> daysAgoIso(
+                when {
+                    personId != null -> 45
+                    parsed.topMode -> 95
+                    else -> 21
+                }
+            )
+            parsed.endYear >= currentYear -> daysAgoIso(if (personId != null) 45 else 21)
+            else -> "${parsed.endYear}-12-31"
+        }
+        val endDate = if (startDate != null && rawEndDate < startDate) daysAgoIso(0) else rawEndDate
+
+        val useMxDigital = personId == null && (
+            (parsed.endYear != null && parsed.endYear >= currentYear - 1) ||
+                (parsed.endYear == null && !parsed.topMode)
+            )
+
+        val defaultVoteMin = when {
+            personId != null -> if (parsed.topMode) 50 else 0
+            parsed.topMode -> if (parsed.genres.size >= 2 || parsed.startYear != null) 60 else 300
+            else -> if (parsed.genres.size >= 2 || parsed.startYear != null) 20 else 50
+        }
+
+        fun buildParams(withMx: Boolean, voteMin: Int): Map<String, String> = buildMap {
+            if (withMx) putAll(mxDigitalMovieParams)
+            put("sort_by", if (parsed.topMode) "vote_average.desc" else "popularity.desc")
+            if (genreIds.isNotEmpty()) put("with_genres", genreIds.joinToString(","))
+            if (personId != null) {
+                put("with_cast", "$personId")
+                if (SearchGenre.DOCUMENTARY !in parsed.genres) put("without_genres", "99")
+            }
+            if (startDate != null) put("primary_release_date.gte", startDate)
+            put("primary_release_date.lte", endDate)
+            if (voteMin > 0) put("vote_count.gte", "$voteMin")
+        }
+
+        var results = tmdbDiscover("/discover/movie", page, buildParams(useMxDigital, defaultVoteMin), cacheOnDisk = false)
+        if (results.isEmpty() && page == 1 && (useMxDigital || defaultVoteMin > 10)) {
+            val fallbackVote = if (personId != null) 0 else 10
+            results = tmdbDiscover("/discover/movie", page, buildParams(false, fallbackVote), cacheOnDisk = false)
+        }
+        return results
+    }
+
+    private val tvHorrorKeywordNames = setOf(
+        "horror",
+        "slasher",
+        "slasher horror",
+        "teen slasher",
+        "supernatural horror",
+        "psychological horror",
+        "survival horror",
+        "body horror",
+        "folk horror",
+        "gothic horror",
+        "cosmic horror",
+        "horror anthology",
+        "paranormal horror",
+    )
+
+    @Volatile
+    private var cachedTvHorrorKeywords: String? = null
+
+    private suspend fun resolveTvHorrorKeywords(): String {
+        cachedTvHorrorKeywords?.let { return it }
+        val ids = LinkedHashSet<Int>()
+        ids.add(12339) // slasher
+        val resolved = supervisorScope {
+            listOf("horror", "slasher", "supernatural horror", "psychological horror").map { term ->
+                async {
+                    try {
+                        parseJson<TmdbKeywordSearchResult>(
+                            tmdbGet(
+                                "/search/keyword",
+                                mapOf("query" to term, "page" to "1"),
+                                cacheOnDisk = true,
+                            )
+                        ).results.orEmpty()
+                            .filter { it.name?.trim()?.lowercase(Locale.US) in tvHorrorKeywordNames }
+                            .mapNotNull { it.id }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        logError(e)
+                        emptyList()
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+        ids.addAll(resolved)
+        val joined = ids.joinToString("|")
+        if (ids.size > 1) {
+            cachedTvHorrorKeywords = joined
+        }
+        return joined
+    }
+
+    private suspend fun discoverTvForSearch(
+        parsed: ParsedSearch,
+        page: Int,
+    ): List<TmdbGeneralResult> {
+        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+        val wantHorror = SearchGenre.HORROR in parsed.genres
+        val genreIds = LinkedHashSet<Int>()
+        parsed.genres.forEach { genreIds.addAll(it.tvIds) }
+        val horrorKeywords = if (wantHorror) resolveTvHorrorKeywords() else null
+
+        val startDate = parsed.startYear?.let { "$it-01-01" }
+        val rawEndDate = when {
+            parsed.endYear == null || parsed.endYear >= currentYear -> daysAgoIso(1)
+            else -> "${parsed.endYear}-12-31"
+        }
+        val endDate = if (startDate != null && rawEndDate < startDate) daysAgoIso(0) else rawEndDate
+
+        val defaultVoteMin = when {
+            parsed.topMode -> if (parsed.genres.size >= 2 || parsed.startYear != null || wantHorror) 40 else 150
+            else -> if (parsed.genres.size >= 2 || parsed.startYear != null || wantHorror) 15 else 30
+        }
+
+        val excludedGenres = LinkedHashSet<Int>()
+        if (SearchGenre.KIDS !in parsed.genres && SearchGenre.FAMILY !in parsed.genres) {
+            excludedGenres.add(10762)
+        }
+        if (wantHorror) {
+            if (SearchGenre.FAMILY !in parsed.genres && SearchGenre.KIDS !in parsed.genres) {
+                excludedGenres.add(10751)
+            }
+            if (SearchGenre.DOCUMENTARY !in parsed.genres) excludedGenres.add(99)
+            if (SearchGenre.REALITY !in parsed.genres) excludedGenres.add(10764)
+            excludedGenres.add(10767)
+            excludedGenres.add(10763)
+        }
+
+        fun buildParams(voteMin: Int): Map<String, String> = buildMap {
+            put("sort_by", if (parsed.topMode) "vote_average.desc" else "popularity.desc")
+            if (genreIds.isNotEmpty()) put("with_genres", genreIds.joinToString(","))
+            if (!horrorKeywords.isNullOrBlank()) put("with_keywords", horrorKeywords)
+            if (excludedGenres.isNotEmpty()) put("without_genres", excludedGenres.joinToString(","))
+            if (startDate != null) put("first_air_date.gte", startDate)
+            put("first_air_date.lte", endDate)
+            if (voteMin > 0) put("vote_count.gte", "$voteMin")
+        }
+
+        var results = tmdbDiscover("/discover/tv", page, buildParams(defaultVoteMin), cacheOnDisk = false)
+        if (results.isEmpty() && page == 1 && defaultVoteMin > 5) {
+            results = tmdbDiscover("/discover/tv", page, buildParams(5), cacheOnDisk = false)
+        }
+        if (results.isEmpty() && page == 1 && wantHorror) {
+            results = tmdbDiscover("/discover/tv", page, buildParams(0), cacheOnDisk = false)
+        }
+        return results
+    }
+
+    private suspend fun searchActorTvCredits(
+        parsed: ParsedSearch,
+        page: Int,
+        personId: Int,
+    ): List<TmdbGeneralResult> {
+        val credits = parseJson<TmdbTvCreditsResult>(
+            tmdbGet("/person/$personId/tv_credits", cacheOnDisk = false)
+        ).cast.orEmpty()
+
+        val wantHorror = SearchGenre.HORROR in parsed.genres
+        val requiredGenres = LinkedHashSet<Int>()
+        parsed.genres.forEach { requiredGenres.addAll(it.tvIds) }
+
+        val excluded = buildSet {
+            add(10767)
+            add(10763)
+            if (SearchGenre.DOCUMENTARY !in parsed.genres) add(99)
+            if (SearchGenre.REALITY !in parsed.genres) add(10764)
+        }
+        val tvCutoff = daysAgoIso(1)
+
+        val filtered = credits
+            .distinctBy { it.id ?: it.displayTitle }
+            .filter { item ->
+                val g = item.genreIds.orEmpty()
+                if (g.any { it in excluded }) return@filter false
+                if (requiredGenres.isNotEmpty() && !requiredGenres.all { it in g }) return@filter false
+                if (wantHorror && g.none { it == 10765 || it == 9648 }) return@filter false
+                val airDate = item.firstAirDate
+                if (!airDate.isNullOrBlank() && airDate > tvCutoff) return@filter false
+                val y = item.year
+                if (parsed.startYear != null && (y == null || y < parsed.startYear)) return@filter false
+                if (parsed.endYear != null && (y == null || y > parsed.endYear)) return@filter false
+                true
+            }
+            .let { list ->
+                if (parsed.topMode) {
+                    list.sortedWith(
+                        compareByDescending<TmdbGeneralResult> { (it.voteCount ?: 0) >= 30 }
+                            .thenByDescending { it.voteAverage ?: 0.0 }
+                            .thenByDescending { it.popularity ?: 0.0 }
+                    )
+                } else {
+                    list.sortedByDescending { it.popularity ?: 0.0 }
+                }
+            }
+
+        val start = (page - 1) * 20
+        if (start >= filtered.size) return emptyList()
+        return filtered.subList(start, minOf(start + 20, filtered.size))
+    }
+
+    private suspend fun executeFilteredSearch(rawBody: String, page: Int): SearchResponseList? {
+        val parsed = parseFilteredSearch(rawBody) ?: return emptyList<SearchResponse>().toNewSearchResponseList()
+
+        if (parsed.wantAnime) {
+            val formats = when {
+                parsed.wantTv && !parsed.wantMovie -> listOf("TV", "ONA")
+                parsed.wantMovie && !parsed.wantTv -> listOf("MOVIE")
+                else -> listOf("TV", "ONA", "MOVIE")
+            }
+            val aniResults = safeRow {
+                discoverAniListForSearch(
+                    parsed = parsed,
+                    page = page,
+                    titleQuery = parsed.actorQuery,
+                    formats = formats,
+                ).mapNotNull { it.toGeneralSearchResponse() }
+            }
+            return aniResults.distinctBy { it.url }.toNewSearchResponseList()
+        }
+
+        val personId = parsed.actorQuery?.let { query ->
+            resolvePersonId(query) ?: return emptyList<SearchResponse>().toNewSearchResponseList()
+        }
+
+        val combined = supervisorScope {
+            val tasks = mutableListOf<kotlinx.coroutines.Deferred<List<SearchResponse>>>()
+            if (parsed.wantMovie) {
+                tasks.add(
+                    async {
+                        safeRow {
+                            discoverMoviesForSearch(parsed, page, personId)
+                                .mapNotNull { it.toGeneralSearchResponse() }
+                        }
+                    }
+                )
+            }
+            if (parsed.wantTv) {
+                tasks.add(
+                    async {
+                        safeRow {
+                            val raw = if (personId != null) {
+                                searchActorTvCredits(parsed, page, personId)
+                            } else {
+                                discoverTvForSearch(parsed, page)
+                            }
+                            raw.mapNotNull { it.toGeneralSearchResponse() }
+                        }
+                    }
+                )
+            }
+            interleaveMany(tasks.awaitAll())
+        }
+
+        return combined
+            .distinctBy { it.url }
+            .toNewSearchResponseList()
+    }
+
+    private val maxRecentAniListQueries = 20
+    private val recentAniListQueries = Collections.synchronizedMap(
+        object : LinkedHashMap<String, String>(24, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
+                return size > maxRecentAniListQueries
+            }
+        }
+    )
+
     override suspend fun search(query: String, page: Int): SearchResponseList? {
-        val results = parseJson<TmdbGeneralPageResult>(
+        val trimmed = query.trim()
+        if (trimmed.startsWith("/")) {
+            val body = trimmed.drop(1).trim()
+            val normalizedBody = stripAccents(body).lowercase(Locale.US)
+            if (normalizedBody.isBlank() || normalizedBody in helpTriggerWords) {
+                val items = if (page == 1) listOf(buildSearchHelpCard()) else emptyList()
+                return items.toNewSearchResponseList()
+            }
+            return executeFilteredSearch(body, page)
+        }
+
+        val tmdbRaw = parseJson<TmdbGeneralPageResult>(
             tmdbGet(
                 "/search/multi",
                 buildMap {
-                    put("query", query)
+                    put("query", trimmed)
                     put("page", "$page")
                 }
             )
         ).results.orEmpty()
 
-        return results.mapNotNull { result ->
-            if (result.mediaType == "person") null
-            else result.toGeneralSearchResponse()
-        }.toNewSearchResponseList()
+        val nonPerson = tmdbRaw.filter { it.mediaType != "person" }
+        val normalizedKey = stripAccents(trimmed).lowercase(Locale.US)
+        val rememberedAniQuery = if (page > 1) recentAniListQueries[normalizedKey] else null
+        val firstAnimeIdx = nonPerson.indexOfFirst { it.isAnime }
+        val hasTopAnime = firstAnimeIdx in 0..2 ||
+            (nonPerson.isNotEmpty() && nonPerson.count { it.isAnime } * 2 >= nonPerson.size)
+        val shouldQueryAniList = trimmed.length >= 2 && (
+            hasTopAnime ||
+                (page == 1 && nonPerson.isEmpty()) ||
+                rememberedAniQuery != null
+            )
+
+        if (shouldQueryAniList) {
+            val effectiveQuery = rememberedAniQuery ?: trimmed
+            var matchedAniQuery = effectiveQuery
+            val aniMedia = withTimeoutOrNull(4_500L) {
+                safeRow {
+                    val primary = aniListSearchByTitle(effectiveQuery, page)
+                    if (primary.isNotEmpty() || rememberedAniQuery != null || firstAnimeIdx < 0) {
+                        primary
+                    } else {
+                        val altQuery = nonPerson[firstAnimeIdx]
+                            .let { it.originalName ?: it.originalTitle }
+                            ?.trim()
+                            ?.takeIf { it.isNotBlank() && !it.equals(trimmed, ignoreCase = true) }
+                        if (altQuery != null) {
+                            matchedAniQuery = altQuery
+                            aniListSearchByTitle(altQuery, page)
+                        } else {
+                            emptyList()
+                        }
+                    }
+                }
+            }.orEmpty()
+
+            val aniResponses = aniMedia.mapNotNull { it.toGeneralSearchResponse() }
+            if (aniResponses.isNotEmpty()) {
+                recentAniListQueries[normalizedKey] = matchedAniQuery
+                val out = mutableListOf<SearchResponse>()
+                if (firstAnimeIdx > 0) {
+                    nonPerson.take(firstAnimeIdx)
+                        .filterNot { it.isAnime }
+                        .mapNotNullTo(out) { it.toGeneralSearchResponse() }
+                }
+                out.addAll(aniResponses)
+                if (firstAnimeIdx >= 0) {
+                    nonPerson.drop(firstAnimeIdx)
+                        .filterNot { it.isAnime }
+                        .mapNotNullTo(out) { it.toGeneralSearchResponse() }
+                } else {
+                    nonPerson.filterNot { it.isAnime }
+                        .mapNotNullTo(out) { it.toGeneralSearchResponse() }
+                }
+                return out.distinctBy { it.url }.toNewSearchResponseList()
+            }
+        }
+
+        return nonPerson.mapNotNull { it.toGeneralSearchResponse() }.toNewSearchResponseList()
+    }
+
+    private suspend fun loadAniList(
+        id: Int,
+        url: String,
+        fallback: CatalogoGeneralData,
+    ): LoadResponse? {
+        val media = aniListMediaDetails(id) ?: return null
+        val title = media.displayTitle.takeIf { it.isNotBlank() } ?: fallback.title ?: return null
+        val altTitles = buildAniListAltTitles(media, title)
+        val year = fallback.year ?: media.year
+        val poster = media.coverImage?.extraLarge ?: media.coverImage?.large
+        val backdrop = media.bannerImage ?: poster
+        val score = Score.from10(media.averageScore?.div(10.0))
+        val plot = cleanAniListDescription(media.description)
+        val tags = media.genres
+        val durationSec = media.duration?.let { it * 60 }
+
+        if (media.isMovie) {
+            val deferred = GeneralDeferredData(
+                title = title,
+                altTitles = altTitles.takeIf { it.isNotEmpty() },
+                year = year,
+                isTv = false,
+                isAnime = true,
+                exactEntry = true,
+            ).toJson()
+            return newMovieLoadResponse(title, url, TvType.Movie, dataUrl = deferred) {
+                this.posterUrl = poster
+                this.backgroundPosterUrl = backdrop
+                this.year = year
+                this.plot = plot
+                this.score = score
+                this.tags = tags
+                this.duration = durationSec
+            }
+        }
+
+        val aired = media.nextAiringEpisode?.episode?.let { (it - 1).coerceAtLeast(0) }
+        val totalEpisodes = when {
+            media.episodes != null && aired != null -> minOf(media.episodes, aired)
+            media.episodes != null -> media.episodes
+            aired != null -> aired
+            else -> 0
+        }
+        val detectedSeason = listOfNotNull(media.title?.english, media.title?.romaji, title)
+            .firstNotNullOfOrNull { detectSeasonNumber(it) }
+            ?: 1
+        val storedAlts = altTitles.takeIf { it.isNotEmpty() }
+
+        val episodes = ArrayList<Episode>(totalEpisodes)
+        for (epNum in 1..totalEpisodes) {
+            @Suppress("DEPRECATION_ERROR")
+            episodes.add(
+                Episode(
+                    data = GeneralDeferredData(
+                        title = title,
+                        altTitles = storedAlts,
+                        year = year,
+                        isTv = true,
+                        isAnime = true,
+                        season = detectedSeason,
+                        episode = epNum,
+                        index = epNum - 1,
+                        exactEntry = true,
+                    ).toJson(),
+                    name = "Episodio $epNum",
+                    season = detectedSeason,
+                    episode = epNum,
+                    runTime = durationSec,
+                )
+            )
+        }
+
+        return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes = episodes) {
+            this.posterUrl = poster
+            this.backgroundPosterUrl = backdrop
+            this.year = year
+            this.plot = plot
+            this.score = score
+            this.tags = tags
+            this.comingSoon = totalEpisodes == 0
+        }
     }
 
     override suspend fun load(url: String): LoadResponse? {
         val data = tryParseJson<CatalogoGeneralData>(url) ?: return null
+        if (data.id == HELP_CARD_ID) {
+            return buildSearchHelpLoadResponse(url)
+        }
+        if (data.source == SOURCE_ANILIST && data.id != null) {
+            return loadAniList(data.id, url, data)
+        }
 
         var id = data.id
         var isTv = data.isTv
@@ -1555,13 +3043,18 @@ class CatalogoGeneralProvider(
             .filter { (it.seasonNumber ?: 0) > 0 && (it.episodeCount ?: 0) > 0 }
             .sortedBy { it.seasonNumber }
 
+        val cacheSeasonsInRam = validSeasons.size <= 6
         val fetched = mutableListOf<Pair<Int, List<GeneralTvEpisode>>>()
         for (chunk in validSeasons.chunked(4)) {
             val part = chunk.amap { season ->
                 val seasonNumber = season.seasonNumber ?: return@amap emptyList<Pair<Int, List<GeneralTvEpisode>>>()
                 val episodes = try {
                     parseJson<GeneralSeasonDetails>(
-                        tmdbGet("/tv/$id/season/$seasonNumber")
+                        tmdbGet(
+                            "/tv/$id/season/$seasonNumber",
+                            cacheOnDisk = true,
+                            cacheInRam = cacheSeasonsInRam,
+                        )
                     ).episodes.orEmpty()
                 } catch (e: CancellationException) {
                     throw e
@@ -1621,25 +3114,31 @@ class CatalogoGeneralProvider(
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        var linksFound = false
+        if (data == HELP_DATA_TOKEN) return false
+
+        val linksFound = AtomicBoolean(false)
         val wrappedCallback: (ExtractorLink) -> Unit = { link ->
-            linksFound = true
+            linksFound.set(true)
             callback(link)
         }
 
         suspend fun play(sources: List<GeneralCrossSource>): Boolean {
-            val allowed = sources.filter { filter.isAllowed(it.apiName) }
+            val uniqueSources = sources.distinctBy { "${it.apiName}|${it.dataUrl}" }
+            val allowed = uniqueSources.filter { filter.isAllowed(it.apiName) }
             allowed.amap { source ->
                 getApiFromNameNull(source.apiName)?.let {
                     try {
                         it.loadLinks(source.dataUrl, isCasting, subtitleCallback, wrappedCallback)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         logError(e)
                     }
                 }
             }
-            if (!linksFound) notifyNoSources(sources.size - allowed.size, sources.size)
-            return linksFound
+            val found = linksFound.get()
+            if (!found) notifyNoSources(uniqueSources.size - allowed.size, uniqueSources.size)
+            return found
         }
 
         tryParseJson<GeneralDeferredData>(data)?.let { deferred ->
@@ -1675,15 +3174,35 @@ class CatalogoGeneralProvider(
         seasonSpecific: Boolean,
     ): Episode? {
         if (episodes.isEmpty()) return null
+        val distinctSeasons = episodes.mapNotNull { it.season }.distinct()
+        val isFlatList = distinctSeasons.size <= 1
+
         if (season != null && episode != null) {
             episodes.firstOrNull { it.season == season && it.episode == episode }?.let { return it }
             if (seasonSpecific || season == 1) {
                 episodes.firstOrNull { it.season == null && it.episode == episode }?.let { return it }
+                if (seasonSpecific && isFlatList) {
+                    episodes.firstOrNull { it.episode == episode }?.let { return it }
+                    episodes.getOrNull(episode - 1)?.let { return it }
+                }
                 if (episodes.all { it.season == null && it.episode == null }) {
                     episodes.getOrNull(episode - 1)?.let { return it }
                 }
             }
         }
+
+        if (isFlatList) {
+            val absEp = absolute?.plus(1)
+            if (season != null && season > 1 && episode != null && absEp != null &&
+                episode >= absEp && episode - absEp <= 20
+            ) {
+                episodes.firstOrNull { it.episode == episode }?.let { return it }
+            }
+            if (absEp != null) {
+                episodes.firstOrNull { it.episode == absEp }?.let { return it }
+            }
+        }
+
         return absolute?.let { position ->
             episodes
                 .sortedWith(compareBy({ it.season ?: 0 }, { it.episode ?: 0 }))
@@ -1693,13 +3212,16 @@ class CatalogoGeneralProvider(
 
     private suspend fun resolveSources(deferred: GeneralDeferredData): List<GeneralCrossSource> {
         val matches = findMatches(
-            deferred.title,
-            deferred.altTitles.orEmpty(),
-            filterName(deferred.title),
-            deferred.year,
-            deferred.isTv,
-            deferred.isAnime,
-            deferred.season,
+            title = deferred.title,
+            altTitles = deferred.altTitles.orEmpty(),
+            matchName = filterName(deferred.title),
+            searchYear = deferred.year,
+            isTv = deferred.isTv,
+            isAnime = deferred.isAnime,
+            season = deferred.season,
+            episode = deferred.episode,
+            absolute = deferred.index,
+            exactEntry = deferred.exactEntry,
         )
 
         if (!deferred.isTv) {
@@ -1750,27 +3272,8 @@ class CatalogoGeneralProvider(
         }
     }
 
-    private suspend fun tmdbGet(
-        path: String,
-        params: Map<String, String> = emptyMap(),
-        cacheOnDisk: Boolean = params["page"].let { it == null || it == "1" },
-    ): String {
-        val key = "$path${params.toSortedMap()}"
-        val now = System.currentTimeMillis()
-        tmdbCache[key]?.let { if (now - it.timestamp < tmdbCacheMs) return it.body }
-        readCacheFile(key, tmdbDiskCacheMs)?.let { body ->
-            tmdbCache[key] = TmdbCacheEntry(now, body)
-            return body
-        }
-
-        val body = app.get(
-            url = "$apiBase$path",
-            params = buildMap {
-                put("api_key", apiKey)
-                put("language", "es-MX")
-                putAll(params)
-            },
-        ).text
+    private fun putTmdbRamCache(key: String, body: String, now: Long) {
+        if (body.length > maxTmdbRamBodyChars) return
         tmdbCache[key] = TmdbCacheEntry(now, body)
         if (tmdbCache.size > maxTmdbRamEntries) {
             synchronized(tmdbCache) {
@@ -1787,6 +3290,31 @@ class CatalogoGeneralProvider(
                 }
             }
         }
+    }
+
+    private suspend fun tmdbGet(
+        path: String,
+        params: Map<String, String> = emptyMap(),
+        cacheOnDisk: Boolean = params["page"].let { it == null || it == "1" },
+        cacheInRam: Boolean = true,
+    ): String {
+        val key = "$path${params.toSortedMap()}"
+        val now = System.currentTimeMillis()
+        tmdbCache[key]?.let { if (now - it.timestamp < tmdbCacheMs) return it.body }
+        readCacheFile(key, tmdbDiskCacheMs)?.let { body ->
+            if (cacheInRam) putTmdbRamCache(key, body, now)
+            return body
+        }
+
+        val body = app.get(
+            url = "$apiBase$path",
+            params = buildMap {
+                put("api_key", apiKey)
+                put("language", "es-MX")
+                putAll(params)
+            },
+        ).text
+        if (cacheInRam) putTmdbRamCache(key, body, now)
         if (cacheOnDisk) writeCacheFile(key, body)
         return body
     }
