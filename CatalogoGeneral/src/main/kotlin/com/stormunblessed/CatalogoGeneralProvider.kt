@@ -58,6 +58,7 @@ import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.random.Random
 
 data class CatalogoGeneralData(
@@ -196,6 +197,8 @@ data class GeneralDeferredData(
     @JsonProperty("episode") val episode: Int? = null,
     @JsonProperty("index") val index: Int? = null,
     @JsonProperty("exactEntry") val exactEntry: Boolean = false,
+    @JsonProperty("runtimeMinutes") val runtimeMinutes: Int? = null,
+    @JsonProperty("releaseDate") val releaseDate: String? = null,
 )
 
 data class AniListPageEnvelope(
@@ -417,6 +420,20 @@ class CatalogoGeneralProvider(
         return "anime" in lowerName && !looksMixed
     }
 
+    private fun MainAPI.isOkRuProvider(): Boolean {
+        val cleanName = stripAccents(this.name)
+            .lowercase(Locale.US)
+            .replace(Regex("""[^a-z0-9]"""), "")
+        return cleanName == "okru" ||
+            cleanName == "ok" ||
+            this.mainUrl.contains("ok.ru", ignoreCase = true)
+    }
+
+    private fun MainAPI.isAllowedSpanishLang(): Boolean {
+        val l = this.lang.lowercase(Locale.US)
+        return l == "mx" || l == "es" || l.startsWith("es-")
+    }
+
     private fun stripAccents(input: String): String {
         val normalized = Normalizer.normalize(input, Normalizer.Form.NFD)
         return Regex("""\p{InCombiningDiacriticalMarks}+""").replace(normalized, "")
@@ -510,7 +527,7 @@ class CatalogoGeneralProvider(
         get() {
             val blocked = filter.effectiveBlocked()
             return apis.filter {
-                it.lang == this.lang &&
+                (it.isAllowedSpanishLang() || it.isOkRuProvider()) &&
                     it.providerType != ProviderType.MetaProvider &&
                     it.name !in blocked
             }
@@ -525,6 +542,26 @@ class CatalogoGeneralProvider(
     private val maxLoadsForFallback = 10
     private val maxGeneralLoadsForAnime = 4
     private val maxCandidatesPerProvider = 2
+
+    private val okRuSearchTimeoutMs = 5_500L
+    private val okRuLoadTimeoutMs = 5_500L
+    private val okRuMaxCandidatesToLoad = 3
+    private val okRuRecentReleaseDays = 90L
+
+    private val okRuCyrillicRegex = Regex("""[\u0400-\u04FF]""")
+    private val okRuRejectRegex = Regex(
+        """\b(?:trailer|teaser|resumen|clip|escena|escenas|short|shorts|castellano|espana|vose|subtitulada|subtitulado|sub\s*esp|subbed|cam|hdcam|ts|telesync|hdts|screener|parte\s*1|part\s*1)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val okRuYearRegex = Regex("""\b(19[3-9]\d|20[0-2]\d)\b""")
+    private val okRuLeadingFillerRegex = Regex(
+        """^(?:ver\s+online|pelicula\s+completa|pelicula|ver|online|estreno|hd|full\s*hd)\s+""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val okRuRightCutRegex = Regex(
+        """\b(?:19[3-9]\d|20[0-2]\d|2160p|1080p|720p|480p|360p|4k|uhd|full\s*hd|hd|60fps|30fps|bluray|bdrip|brrip|dvdrip|webrip|web\s*dl|hdrip|x264|x265|hevc|audio\s+latino|espanol\s+latino|latino|lat|pelicula\s+completa|ver\s+online|completa|dual|remasterizada|extendida|extended|uncut|sin\s+censura)\b""",
+        RegexOption.IGNORE_CASE,
+    )
 
     private val tmdbCacheMs = 15L * 60 * 1000
     private val maxTmdbRamEntries = 50
@@ -612,6 +649,26 @@ class CatalogoGeneralProvider(
         val matches: List<SearchMatch>,
     )
     private val searchCache = Collections.synchronizedMap(HashMap<String, SearchCacheEntry>())
+
+    private fun putSearchRamCache(key: String, entry: SearchCacheEntry, now: Long) {
+        searchCache[key] = entry
+        if (searchCache.size > maxSearchRamEntries) {
+            synchronized(searchCache) {
+                val it = searchCache.entries.iterator()
+                while (it.hasNext()) {
+                    val current = it.next().value
+                    if (now - current.timestamp >= current.ttlMs) it.remove()
+                }
+                if (searchCache.size > maxSearchRamEntries) {
+                    val toDrop = searchCache.entries
+                        .sortedBy { it.value.timestamp }
+                        .take(searchCache.size - maxSearchRamEntries)
+                        .map { it.key }
+                    toDrop.forEach { searchCache.remove(it) }
+                }
+            }
+        }
+    }
 
     private class SearchMatch(
         val providerName: String,
@@ -971,6 +1028,161 @@ class CatalogoGeneralProvider(
         }
     }
 
+    private fun sanitizeOkRuQuery(raw: String): String {
+        return Regex("""[^\p{L}\p{N}\s]""")
+            .replace(raw, " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    private fun isRecentRelease(releaseDate: String?): Boolean {
+        val releaseMs = isoDateToMillis(releaseDate) ?: return false
+        val ageDays = (System.currentTimeMillis() - releaseMs) / (24L * 60L * 60L * 1000L)
+        return ageDays < okRuRecentReleaseDays
+    }
+
+    private fun scoreOkRuCandidate(
+        rawTitle: String,
+        primaryTitle: String,
+        altTitles: List<String>,
+        searchYear: Int?,
+    ): Int? {
+        if (okRuCyrillicRegex.containsMatchIn(rawTitle)) return null
+
+        val normalized = stripAccents(rawTitle)
+            .lowercase(Locale.US)
+            .replace(Regex("""[_\-./|()\[\]:–—]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+        if (normalized.isBlank() || okRuRejectRegex.containsMatchIn(normalized)) return null
+
+        val foundYears = okRuYearRegex.findAll(normalized)
+            .mapNotNull { it.groupValues[1].toIntOrNull() }
+            .toList()
+        var yearBonus = 0
+        if (searchYear != null && foundYears.isNotEmpty()) {
+            val exactYear = foundYears.any { it == searchYear }
+            val nearYear = foundYears.any { abs(it - searchYear) <= 1 }
+            if (!nearYear) return null
+            yearBonus = if (exactYear) 25 else 10
+        }
+
+        val hasLatino = latinoTagRegex.containsMatchIn(normalized)
+        val hasSpanishWord = Regex("""\bespanol\b""").containsMatchIn(normalized)
+
+        val cutIdx = okRuRightCutRegex.find(normalized)?.range?.first
+        var titlePart = (if (cutIdx != null && cutIdx > 0) normalized.substring(0, cutIdx) else normalized).trim()
+        while (true) {
+            val stripped = okRuLeadingFillerRegex.replaceFirst(titlePart, "").trim()
+            if (stripped == titlePart || stripped.isBlank()) break
+            titlePart = stripped
+        }
+
+        val itemTokens = normalizedTokens(titlePart)
+        if (itemTokens.isEmpty()) return null
+
+        val primaryTokens = normalizedTokens(primaryTitle)
+        val altTokenList = altTitles.map { normalizedTokens(it) }.filter { it.isNotEmpty() }
+
+        val matchedPrimary = primaryTokens.isNotEmpty() && itemTokens == primaryTokens
+        val matchedAlt = altTokenList.any { it == itemTokens }
+        val matchedDouble = primaryTokens.isNotEmpty() && altTokenList.any { alt ->
+            itemTokens == (primaryTokens + alt) || itemTokens == (alt + primaryTokens)
+        }
+
+        if (!matchedPrimary && !matchedAlt && !matchedDouble) return null
+
+        if (matchedAlt && !matchedPrimary && !matchedDouble && !hasLatino && !hasSpanishWord) {
+            return null
+        }
+
+        var score = when {
+            matchedPrimary || matchedDouble -> 60
+            else -> 45
+        }
+        if (hasLatino) score += 40 else if (hasSpanishWord) score += 15
+        score += yearBonus
+        if (Regex("""\b1080p\b""").containsMatchIn(normalized)) score += 10
+        else if (Regex("""\b720p\b""").containsMatchIn(normalized)) score += 5
+
+        return score
+    }
+
+    private fun isOkRuDurationValid(durationMin: Int?, expectedRuntimeMin: Int?): Boolean {
+        if (durationMin == null) return true
+        if (expectedRuntimeMin != null && expectedRuntimeMin >= 30) {
+            val minAllowed = (expectedRuntimeMin * 0.75).toInt()
+            val maxAllowed = (expectedRuntimeMin * 1.30).toInt()
+            return durationMin in minAllowed..maxAllowed
+        }
+        return durationMin >= 50
+    }
+
+    private suspend fun findOkRuMovieMatch(
+        okApi: MainAPI,
+        title: String,
+        altTitles: List<String>,
+        searchYear: Int?,
+        runtimeMinutes: Int?,
+    ): SearchMatch? {
+        val queries = LinkedHashSet<String>()
+        val cleanPrimary = sanitizeOkRuQuery(title)
+        if (cleanPrimary.length >= 2) queries.add("$cleanPrimary latino")
+        altTitles.firstOrNull()?.let { alt ->
+            val cleanAlt = sanitizeOkRuQuery(alt)
+            if (cleanAlt.length >= 2 && !cleanAlt.equals(cleanPrimary, ignoreCase = true)) {
+                queries.add("$cleanAlt latino")
+            }
+        }
+
+        val scoredCandidates = mutableListOf<Pair<SearchResponse, Int>>()
+        for (q in queries) {
+            val result = try {
+                withTimeoutOrNull(okRuSearchTimeoutMs) { okApi.search(q, 1) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logError(e)
+                null
+            } ?: continue
+
+            for (item in result.items) {
+                val score = scoreOkRuCandidate(item.name, title, altTitles, searchYear) ?: continue
+                scoredCandidates.add(item to score)
+            }
+            if (scoredCandidates.any { it.second >= 100 }) break
+        }
+
+        val bestCandidates = scoredCandidates
+            .distinctBy { it.first.url }
+            .sortedByDescending { it.second }
+            .take(okRuMaxCandidatesToLoad)
+
+        for ((item, _) in bestCandidates) {
+            val loaded = try {
+                withTimeoutOrNull(okRuLoadTimeoutMs) { okApi.load(item.url) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logError(e)
+                null
+            } ?: continue
+
+            if (loaded !is MovieLoadResponse) continue
+            if (!isOkRuDurationValid(loaded.duration, runtimeMinutes)) continue
+
+            return SearchMatch(
+                providerName = okApi.name,
+                loaded = loaded,
+                seasonSpecific = false,
+                fromAnimeProvider = false,
+                languageRank = 3,
+            )
+        }
+        return null
+    }
+
     private fun episodeListCoversRequest(
         episodes: List<Episode>,
         season: Int?,
@@ -1021,6 +1233,8 @@ class CatalogoGeneralProvider(
         episode: Int? = null,
         absolute: Int? = null,
         exactEntry: Boolean = false,
+        runtimeMinutes: Int? = null,
+        releaseDate: String? = null,
     ): List<SearchMatch> {
         val seasonKey = "$isTv|$isAnime|$exactEntry|$matchName|$searchYear|$season|${filter.signature()}"
         val baseKey = "$isTv|$isAnime|$matchName|$searchYear|all|${filter.signature()}"
@@ -1036,57 +1250,97 @@ class CatalogoGeneralProvider(
             }
         }
 
-        val targetApis = if (isAnime) {
-            validApis.sortedByDescending { it.isAnimeOnlyProvider() }
-        } else {
-            validApis.filterNot { it.isAnimeOnlyProvider() }
+        val okApi = if (!isTv && !isAnime) validApis.firstOrNull { it.isOkRuProvider() } else null
+        val recentRelease = isRecentRelease(releaseDate)
+
+        // Cascada principal: en películas que no sean estreno reciente (< 90 días), probar primero OKRu
+        if (okApi != null && !recentRelease) {
+            val okMatch = findOkRuMovieMatch(
+                okApi = okApi,
+                title = title,
+                altTitles = altTitles,
+                searchYear = searchYear,
+                runtimeMinutes = runtimeMinutes,
+            )
+            if (okMatch != null) {
+                val single = listOf(okMatch)
+                putSearchRamCache(seasonKey, SearchCacheEntry(now, searchCacheMs, single), now)
+                return single
+            }
         }
-        if (targetApis.isEmpty()) return emptyList()
 
-        val hasAnimeProviders = isAnime && targetApis.any { it.isAnimeOnlyProvider() }
-        val collected = Collections.synchronizedList(mutableListOf<SearchMatch>())
-        val loads = AtomicInteger(0)
-        val generalLoads = AtomicInteger(0)
-        val deadlineMs = if (isAnime) animeFindMatchesDeadlineMs else findMatchesDeadlineMs
+        val nonOkApis = validApis.filterNot { it.isOkRuProvider() }
+        val targetApis = if (isAnime) {
+            nonOkApis.sortedByDescending { it.isAnimeOnlyProvider() }
+        } else {
+            nonOkApis.filterNot { it.isAnimeOnlyProvider() }
+        }
 
-        val completed = withTimeoutOrNull(deadlineMs) {
-            targetApis.amap { api ->
-                val isAnimeApi = api.isAnimeOnlyProvider()
-                val candidates = searchMatches(
-                    api = api,
-                    title = title,
-                    altTitles = altTitles,
-                    matchName = matchName,
-                    searchYear = searchYear,
-                    isTv = isTv,
-                    isAnime = isAnime,
-                    season = season,
-                    exactEntry = exactEntry,
-                )
-                candidates.amap { candidate ->
-                    if (hasAnimeProviders && !isAnimeApi) {
-                        if (generalLoads.incrementAndGet() > maxGeneralLoadsForAnime) return@amap
-                    }
-                    if (loads.incrementAndGet() > maxLoadsForFallback) return@amap
-                    val loaded = loadMatch(candidate, isAnime)
-                    if (loaded != null) {
-                        collected.add(loaded)
+        var completed = false
+        var result: List<SearchMatch> = emptyList()
+
+        if (targetApis.isNotEmpty()) {
+            val hasAnimeProviders = isAnime && targetApis.any { it.isAnimeOnlyProvider() }
+            val collected = Collections.synchronizedList(mutableListOf<SearchMatch>())
+            val loads = AtomicInteger(0)
+            val generalLoads = AtomicInteger(0)
+            val deadlineMs = if (isAnime) animeFindMatchesDeadlineMs else findMatchesDeadlineMs
+
+            completed = withTimeoutOrNull(deadlineMs) {
+                targetApis.amap { api ->
+                    val isAnimeApi = api.isAnimeOnlyProvider()
+                    val candidates = searchMatches(
+                        api = api,
+                        title = title,
+                        altTitles = altTitles,
+                        matchName = matchName,
+                        searchYear = searchYear,
+                        isTv = isTv,
+                        isAnime = isAnime,
+                        season = season,
+                        exactEntry = exactEntry,
+                    )
+                    candidates.amap { candidate ->
+                        if (hasAnimeProviders && !isAnimeApi) {
+                            if (generalLoads.incrementAndGet() > maxGeneralLoadsForAnime) return@amap
+                        }
+                        if (loads.incrementAndGet() > maxLoadsForFallback) return@amap
+                        val loaded = loadMatch(candidate, isAnime)
+                        if (loaded != null) {
+                            collected.add(loaded)
+                        }
                     }
                 }
-            }
-            true
-        } ?: false
+                true
+            } ?: false
 
-        val snapshot = synchronized(collected) { collected.toList() }
-        val ordered = if (isAnime) {
-            snapshot.sortedWith(
-                compareByDescending<SearchMatch> { it.fromAnimeProvider }
-                    .thenByDescending { it.languageRank }
-            )
-        } else {
-            snapshot.sortedByDescending { it.languageRank }
+            val snapshot = synchronized(collected) { collected.toList() }
+            val ordered = if (isAnime) {
+                snapshot.sortedWith(
+                    compareByDescending<SearchMatch> { it.fromAnimeProvider }
+                        .thenByDescending { it.languageRank }
+                )
+            } else {
+                snapshot.sortedByDescending { it.languageRank }
+            }
+            result = ordered.take(maxMatchesForFallback)
         }
-        val result = ordered.take(maxMatchesForFallback)
+
+        // Respaldo opcional: si es estreno reciente (< 90 días) y ningún proveedor tradicional
+        // devolvió resultados, probar OKRu como último recurso
+        if (result.isEmpty() && okApi != null && recentRelease) {
+            val okFallback = findOkRuMovieMatch(
+                okApi = okApi,
+                title = title,
+                altTitles = altTitles,
+                searchYear = searchYear,
+                runtimeMinutes = runtimeMinutes,
+            )
+            if (okFallback != null) {
+                result = listOf(okFallback)
+                completed = true
+            }
+        }
 
         if (completed || result.isNotEmpty()) {
             val ttl = if (completed) searchCacheMs else partialSearchCacheMs
@@ -1097,23 +1351,7 @@ class CatalogoGeneralProvider(
                 result.none { it.seasonSpecific } &&
                 result.any { it.canServeTvEpisode(season, episode, absolute) }
             val cacheKey = if (storeAsBase) baseKey else seasonKey
-            searchCache[cacheKey] = SearchCacheEntry(now, ttl, result)
-            if (searchCache.size > maxSearchRamEntries) {
-                synchronized(searchCache) {
-                    val it = searchCache.entries.iterator()
-                    while (it.hasNext()) {
-                        val entry = it.next().value
-                        if (now - entry.timestamp >= entry.ttlMs) it.remove()
-                    }
-                    if (searchCache.size > maxSearchRamEntries) {
-                        val toDrop = searchCache.entries
-                            .sortedBy { it.value.timestamp }
-                            .take(searchCache.size - maxSearchRamEntries)
-                            .map { it.key }
-                        toDrop.forEach { searchCache.remove(it) }
-                    }
-                }
-            }
+            putSearchRamCache(cacheKey, SearchCacheEntry(now, ttl, result), now)
         }
         return result
     }
@@ -2997,6 +3235,8 @@ class CatalogoGeneralProvider(
                 year = year,
                 isTv = false,
                 isAnime = isAnime,
+                runtimeMinutes = details.runtime,
+                releaseDate = details.releaseDate,
             ).toJson()
             newMovieLoadResponse(title, url, type, dataUrl = deferred) {
                 this.posterUrl = poster
@@ -3222,6 +3462,8 @@ class CatalogoGeneralProvider(
             episode = deferred.episode,
             absolute = deferred.index,
             exactEntry = deferred.exactEntry,
+            runtimeMinutes = deferred.runtimeMinutes,
+            releaseDate = deferred.releaseDate,
         )
 
         if (!deferred.isTv) {
