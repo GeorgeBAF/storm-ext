@@ -634,7 +634,11 @@ class CatalogoGeneralProvider(
     private val okRuCyrillicRegex = Regex("""[\u0400-\u04FF]""")
     private val okRuFileExtRegex = Regex("""\.(?:mp4|mkv|avi|mov|wmv|flv|webm)\b""", RegexOption.IGNORE_CASE)
     private val okRuTrailingTsExtRegex = Regex("""\.ts\s*$""", RegexOption.IGNORE_CASE)
-    private val okRuUploaderSepRegex = Regex("""[|┊│┃¦║❘｜•▪▸»]""")
+    private val okRuInvisibleCharsRegex = Regex("""[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]""")
+    private val okRuUnicodeSpaceRegex = Regex("""[\u00A0\u2000-\u200A\u202F\u205F\u3000]+""")
+    private val okRuSepClass = "|┊│┃¦║❘❙❚｜￨┆┇┋╎╏⋮⁞⸽⦀╽╿⏐∣⫶•▪▸»・"
+    private val okRuUploaderSepRegex = Regex("""[$okRuSepClass]""")
+    private val okRuNormalizeSepRegex = Regex("""[_\-./$okRuSepClass()\[\]:–—]+""")
     private val okRuRejectWords = setOf(
         "trailer", "teaser", "resumen", "clip", "escena", "escenas", "short", "shorts",
         "castellano", "espana", "vose", "subtitulada", "subtitulado", "subbed", "sub", "subs", "subt",
@@ -1143,15 +1147,37 @@ class CatalogoGeneralProvider(
             .trim()
     }
 
+    private fun cleanOkRuRawText(raw: String): String {
+        val noInvisible = okRuInvisibleCharsRegex.replace(raw, "")
+        return okRuUnicodeSpaceRegex.replace(noInvisible, " ")
+    }
+
+    private fun countUnicodeLetters(text: String): Int {
+        var count = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = Character.codePointAt(text, i)
+            if (Character.isLetter(cp)) count++
+            i += Character.charCount(cp)
+        }
+        return count
+    }
+
     private fun splitOkRuUploaderPrefix(rawTitle: String): Pair<String?, String> {
-        val match = okRuUploaderSepRegex.find(rawTitle) ?: return null to rawTitle
-        val sepIdx = match.range.first
-        if (sepIdx !in 1..32) return null to rawTitle
-        val prefix = rawTitle.substring(0, sepIdx).trim()
-        val body = rawTitle.substring(match.range.last + 1).trim()
-        val bodyAsciiLetters = body.count { it in 'a'..'z' || it in 'A'..'Z' }
-        if (body.length < 5 || bodyAsciiLetters < 2) return null to rawTitle
-        return prefix to body
+        val cleaned = cleanOkRuRawText(rawTitle)
+        val sepMatches = okRuUploaderSepRegex.findAll(cleaned)
+            .filter { it.range.first in 1..32 }
+            .toList()
+        if (sepMatches.isEmpty()) return null to cleaned
+        for (match in sepMatches.asReversed()) {
+            val prefix = cleaned.substring(0, match.range.first).trim()
+            val body = cleaned.substring(match.range.last + 1).trim()
+            val bodyAsciiLetters = body.count { it in 'a'..'z' || it in 'A'..'Z' }
+            if (prefix.isNotEmpty() && body.length >= 5 && bodyAsciiLetters >= 2) {
+                return prefix to body
+            }
+        }
+        return null to cleaned
     }
 
     private fun isOkRuCyrillicAcceptable(prefix: String?, body: String): Boolean {
@@ -1159,10 +1185,10 @@ class CatalogoGeneralProvider(
         if (prefix.isNullOrEmpty()) return true
         val cyrillicCount = okRuCyrillicRegex.findAll(prefix).count()
         if (cyrillicCount == 0) return true
-        val letterCount = prefix.count { it.isLetter() }.coerceAtLeast(1)
-        // Permite 1-2 glifos decorativos en el apodo del subidor (ej. Sωpнïα┊),
-        // pero sigue rechazando prefijos mayoritariamente cirílicos (ej. Кино┊)
-        return cyrillicCount <= 2 && cyrillicCount * 2 < letterCount
+        val letterCount = countUnicodeLetters(prefix).coerceAtLeast(1)
+        // Tolera hasta 3 glifos cirílicos decorativos dentro de un apodo mixto (ej. 𝔖ωрнïα┊),
+        // pero sigue rechazando prefijos mayoritariamente cirílicos (ej. Кино┊, Топ HD┊)
+        return cyrillicCount <= 3 && cyrillicCount * 2 <= letterCount
     }
 
     private fun isRecentRelease(releaseDate: String?): Boolean {
@@ -1282,7 +1308,8 @@ class CatalogoGeneralProvider(
         requireLanguageTag: Boolean,
         allowTrailingTsExt: Boolean = false,
     ): OkRuTitleEval? {
-        val (uploaderPrefix, bodyAfterSep) = splitOkRuUploaderPrefix(rawTitle)
+        val cleanedRaw = cleanOkRuRawText(rawTitle)
+        val (uploaderPrefix, bodyAfterSep) = splitOkRuUploaderPrefix(cleanedRaw)
         if (!isOkRuCyrillicAcceptable(uploaderPrefix, bodyAfterSep)) return null
 
         fun normalizeOkRuText(input: String, stripTrailingTs: Boolean): String {
@@ -1290,7 +1317,7 @@ class CatalogoGeneralProvider(
             val withoutExt = okRuFileExtRegex.replace(noTs, " ")
             return stripAccents(withoutExt)
                 .lowercase(Locale.US)
-                .replace(Regex("""[_\-./|┊│┃¦║❘｜•▪▸»()\[\]:–—]+"""), " ")
+                .replace(okRuNormalizeSepRegex, " ")
                 .replace(Regex("""\s+"""), " ")
                 .trim()
         }
@@ -1299,7 +1326,7 @@ class CatalogoGeneralProvider(
         val stripTs = allowTrailingTsExt && hasTrailingTsExt
 
         // Validar palabras prohibidas, frases, parte 1 y años sobre todo el título (incluido prefijo)
-        val fullNormalized = normalizeOkRuText(rawTitle, stripTs)
+        val fullNormalized = normalizeOkRuText(cleanedRaw, stripTs)
         val bodyNormalized = if (uploaderPrefix != null) normalizeOkRuText(bodyAfterSep, stripTs) else fullNormalized
         if (fullNormalized.isBlank() || bodyNormalized.isBlank()) return null
 
@@ -1487,14 +1514,15 @@ class CatalogoGeneralProvider(
             return false
         }
         if (loadedName.isBlank()) return true
-        val (uploaderPrefix, bodyAfterSep) = splitOkRuUploaderPrefix(loadedName)
+        val cleanedLoaded = cleanOkRuRawText(loadedName)
+        val (uploaderPrefix, bodyAfterSep) = splitOkRuUploaderPrefix(cleanedLoaded)
         if (!isOkRuCyrillicAcceptable(uploaderPrefix, bodyAfterSep)) return false
 
-        val noTs = if (allowTrailingTsExt) okRuTrailingTsExtRegex.replaceFirst(loadedName.trim(), " ") else loadedName
+        val noTs = if (allowTrailingTsExt) okRuTrailingTsExtRegex.replaceFirst(cleanedLoaded.trim(), " ") else cleanedLoaded
         val withoutExt = okRuFileExtRegex.replace(noTs, " ")
         val normalized = stripAccents(withoutExt)
             .lowercase(Locale.US)
-            .replace(Regex("""[_\-./|┊│┃¦║❘｜•▪▸»()\[\]:–—]+"""), " ")
+            .replace(okRuNormalizeSepRegex, " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
         if (normalized.isBlank()) return true
@@ -1594,9 +1622,14 @@ class CatalogoGeneralProvider(
             }
         }
 
-        val bestCandidates = scoredByUrl.values
-            .sortedByDescending { it.score }
-            .take(okRuMaxCandidatesToLoad)
+        val sortedCandidates = scoredByUrl.values.sortedByDescending { it.score }
+        val bestCandidates = if (allowTrailingTsExt) {
+            val cleanPool = sortedCandidates.filterNot { it.hasTrailingTsExt }.take(okRuMaxCandidatesToLoad)
+            val tsReserve = sortedCandidates.filter { it.hasTrailingTsExt }.take(1)
+            cleanPool + tsReserve
+        } else {
+            sortedCandidates.take(okRuMaxCandidatesToLoad)
+        }
 
         if (bestCandidates.isEmpty()) return emptyList()
 
@@ -1639,11 +1672,17 @@ class CatalogoGeneralProvider(
             )
         }.filterNotNull()
 
-        return loadedList
+        val dedupedLoaded = loadedList
             .sortedByDescending { it.first }
             .map { it.second }
             .distinctBy { (it.loaded as MovieLoadResponse).dataUrl }
-            .take(okRuMaxMatches)
+        return if (allowTrailingTsExt) {
+            val cleanMatches = dedupedLoaded.filterNot { it.hasTrailingTsExt }.take(okRuMaxMatches)
+            val tsMatches = dedupedLoaded.filter { it.hasTrailingTsExt }.take(1)
+            cleanMatches + tsMatches
+        } else {
+            dedupedLoaded.take(okRuMaxMatches)
+        }
     }
 
     private suspend fun findOkRuMovieMatches(
@@ -1746,9 +1785,19 @@ class CatalogoGeneralProvider(
         val matches = when {
             strictMatches.isEmpty() -> pass2Matches
             pass2Matches.isEmpty() -> strictMatches
-            else -> (strictMatches.take(2) + pass2Matches)
-                .distinctBy { (it.loaded as MovieLoadResponse).dataUrl }
-                .take(okRuMaxMatches + 1)
+            else -> {
+                val cleanMerged = (
+                    strictMatches.filterNot { it.hasTrailingTsExt }.take(2) +
+                        pass2Matches.filterNot { it.hasTrailingTsExt }
+                    )
+                    .distinctBy { (it.loaded as MovieLoadResponse).dataUrl }
+                    .take(okRuMaxMatches + 1)
+                val tsReserve = (strictMatches + pass2Matches)
+                    .filter { it.hasTrailingTsExt }
+                    .distinctBy { (it.loaded as MovieLoadResponse).dataUrl }
+                    .take(1)
+                cleanMerged + tsReserve
+            }
         }
 
         val ttl = if (matches.isNotEmpty()) searchCacheMs else partialSearchCacheMs
@@ -3982,11 +4031,16 @@ class CatalogoGeneralProvider(
 
                     suspend fun bufferOkRuSources(
                         okResult: OkRuMovieResolution,
+                        includeLastResort: Boolean = false,
                     ): Triple<List<BufferedOkSource>, Int, Int> {
+                        val baseTagged = okResult.strictSources.map { Triple(it, true, false) } +
+                            okResult.flexibleSources.map { Triple(it, false, false) }
                         val taggedOk = (
-                            okResult.strictSources.map { Triple(it, true, false) } +
-                                okResult.flexibleSources.map { Triple(it, false, false) } +
-                                okResult.lastResortSources.map { Triple(it, false, true) }
+                            if (includeLastResort) {
+                                baseTagged + okResult.lastResortSources.map { Triple(it, false, true) }
+                            } else {
+                                baseTagged
+                            }
                             ).distinctBy { (src, _, _) -> "${src.apiName}|${src.dataUrl}" }
                         if (taggedOk.isEmpty()) return Triple(emptyList(), 0, 0)
 
@@ -4062,8 +4116,8 @@ class CatalogoGeneralProvider(
                             totalSources += t
                         }
 
-                        // Si los otros plugins fallaron, liberar todo OKRu (limpio primero, .ts solo al final);
-                        // si sí respondieron, conservar copias limpias 720p+ de Pasada 2 y descartar < 720p y .ts.
+                        // Si los otros plugins fallaron, liberar OKRu limpio; si también está vacío,
+                        // recién entonces extraer y probar la copia .ts de último recurso.
                         val okToEmit = if (!fallbackFound.get()) {
                             okSnap.sortedWith(
                                 compareBy<BufferedOkSource> { it.isLastResort }
@@ -4078,6 +4132,20 @@ class CatalogoGeneralProvider(
                         okToEmit.forEach { entry ->
                             entry.subs.forEach(subtitleCallback)
                             entry.links.forEach(wrappedCallback)
+                        }
+                        if (!fallbackFound.get() && okToEmit.isEmpty() && okResult.lastResortSources.isNotEmpty()) {
+                            val lastResortOnly = OkRuMovieResolution(
+                                strictSources = emptyList(),
+                                flexibleSources = emptyList(),
+                                lastResortSources = okResult.lastResortSources,
+                            )
+                            val (tsSnap, tsBlocked, tsTotal) = bufferOkRuSources(lastResortOnly, includeLastResort = true)
+                            totalBlocked += tsBlocked
+                            totalSources += tsTotal
+                            tsSnap.sortedByDescending { it.maxQuality }.forEach { entry ->
+                                entry.subs.forEach(subtitleCallback)
+                                entry.links.forEach(wrappedCallback)
+                            }
                         }
                     } else {
                         // Estrenos recientes (< 180 días): emitir tradicionales de inmediato y en paralelo
