@@ -189,6 +189,7 @@ data class GeneralCrossSource(
 
 data class GeneralDeferredData(
     @JsonProperty("title") val title: String,
+    @JsonProperty("originalTitle") val originalTitle: String? = null,
     @JsonProperty("altTitles") val altTitles: List<String>? = null,
     @JsonProperty("esAltTitles") val esAltTitles: List<String>? = null,
     @JsonProperty("year") val year: Int? = null,
@@ -597,7 +598,7 @@ class CatalogoGeneralProvider(
     private val okRuMaxCandidatesToLoad = 5
     private val okRuMaxMatches = 3
     private val okRuMinSatisfactoryQuality = 720
-    private val okRuRecentReleaseDays = 90L
+    private val okRuRecentReleaseDays = 180L
 
     private val okRuCyrillicRegex = Regex("""[\u0400-\u04FF]""")
     private val okRuFileExtRegex = Regex("""\.(?:mp4|mkv|avi|mov|wmv|flv|webm)\b""", RegexOption.IGNORE_CASE)
@@ -619,11 +620,11 @@ class CatalogoGeneralProvider(
     private val okRuYearRegex = Regex("""\b(19[3-9]\d|20[0-2]\d)\b""")
     private val okRuStartsWithYearRegex = Regex("""^(19[3-9]\d|20[0-2]\d)\b""")
     private val okRuLeadingFillerRegex = Regex(
-        """^(?:ver\s+online|pelicula\s+completa|pelicula|ver|online|estreno|full\s*hd|hd|uhd|4k|2160p|1080p|720p|480p|audio\s+latino|latino)\s+""",
+        """^(?:ver\s+online|pelicula\s+completa|pelicula|ver|online|estreno|full\s*hd|hd|uhd|4k|2160p|1080p|720p|480p|audio\s+latino|latino|audio\s+espanol|espanol)\s+""",
         RegexOption.IGNORE_CASE,
     )
     private val okRuRightCutRegex = Regex(
-        """\b(?:19[3-9]\d|20[0-2]\d|2160p|1080p|720p|480p|360p|4k|uhd|full\s*hd|hd|60fps|30fps|bluray|bdrip|brrip|dvdrip|webrip|web\s*dl|hdrip|x264|x265|hevc|audio\s+latino|espanol\s+latino|latino|lat|pelicula\s+completa|ver\s+online|completa|remasterizada|extendida|extended|uncut|sin\s+censura|mp4|mkv|avi)\b""",
+        """\b(?:19[3-9]\d|20[0-2]\d|2160p|1080p|720p|480p|360p|4k|uhd|full\s*hd|hd|60fps|30fps|bluray|bdrip|brrip|dvdrip|webrip|web\s*dl|hdrip|x264|x265|hevc|audio\s+latino|espanol\s+latino|latino|lat|audio\s+espanol|espanol|pelicula\s+completa|ver\s+online|completa|remasterizada|extendida|extended|uncut|sin\s+censura|mp4|mkv|avi)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val okRuTrailingFillerWords = setOf(
@@ -633,6 +634,8 @@ class CatalogoGeneralProvider(
     private val okRuLeadingArticles = setOf("el", "la", "los", "las", "the")
     private val okRuTrailingPartNoiseRegex = Regex("""\s+(?:parte|part)\s*\d+(?:\s+\d+)?$""", RegexOption.IGNORE_CASE)
     private val okRuSequelDigitRegex = Regex("""^(?:[2-9]|1\d)$""")
+    private val spanishTagRegex = Regex("""\b(?:audio\s+espanol|espanol)\b""", RegexOption.IGNORE_CASE)
+    private val okRuHdTagRegex = Regex("""\b(?:2160p|4k|uhd|1080p|full\s*hd|720p)\b""", RegexOption.IGNORE_CASE)
 
     private val tmdbCacheMs = 15L * 60 * 1000
     private val maxTmdbRamEntries = 50
@@ -839,8 +842,8 @@ class CatalogoGeneralProvider(
         }
 
         addQuery(title)
-        altTitles.firstOrNull()?.let { addQuery(it) }
-        return out.take(2)
+        altTitles.forEach { addQuery(it) }
+        return out.take(3)
     }
 
     private val latinoTagRegex = Regex("""\b(?:audio\s+latino|latino|lat)\b""", RegexOption.IGNORE_CASE)
@@ -929,7 +932,7 @@ class CatalogoGeneralProvider(
                     .map { filterName(it) }
                     .filter { it.isNotBlank() }
                     .toSet()
-                val allMatchNames = (queries.map { filterName(it) } + matchName)
+                val allMatchNames = (queries.map { filterName(it) } + fullMatchNames + matchName)
                     .filter { it.isNotBlank() }
                     .toSet()
                 val hasColon = title.contains(':') || altTitles.any { it.contains(':') }
@@ -1163,30 +1166,51 @@ class CatalogoGeneralProvider(
         if (itemNoParte == targetNoParte) return true
 
         // Permite prefijo de franquicia de 1 palabra (ej. "Batman El Caballero de la Noche")
-        // solo cuando el título base tiene >= 3 palabras para evitar falsos positivos en títulos cortos.
-        if (targetTokens.size >= 3 && itemTokens.size == targetTokens.size + 1) {
-            val prefix = itemTokens.first()
-            if (prefix.none { it.isDigit() } && itemTokens.drop(1) == targetTokens) {
-                return true
+        // o franquicia + número (ej. "Batman 2 El Caballero de la Noche") en títulos de >= 3 palabras.
+        if (targetTokens.size >= 3) {
+            if (itemTokens.size == targetTokens.size + 1) {
+                val prefix = itemTokens.first()
+                if (prefix.none { it.isDigit() } && itemTokens.drop(1) == targetTokens) {
+                    return true
+                }
+            } else if (itemTokens.size == targetTokens.size + 2) {
+                val first = itemTokens[0]
+                val second = itemTokens[1]
+                if (first.none { it.isDigit() } && second.all { it.isDigit() } && itemTokens.drop(2) == targetTokens) {
+                    return true
+                }
             }
         }
         return false
     }
 
+    private data class OkRuTitleEval(
+        val score: Int,
+        val hasYearInTitle: Boolean,
+        val hasHdTag: Boolean,
+    )
+
     private data class ScoredOkRuCandidate(
         val item: SearchResponse,
         val score: Int,
         val hasYearInTitle: Boolean,
+        val hasHdTag: Boolean,
+    )
+
+    private data class OkRuMovieResolution(
+        val sources: List<GeneralCrossSource>,
+        val fromStrictPass: Boolean,
     )
 
     private fun evaluateOkRuTitle(
         rawTitle: String,
         primaryTitle: String,
+        originalTitle: String?,
         esAltTitles: List<String>,
         enAltTitles: List<String>,
         searchYear: Int?,
-        requireLatino: Boolean,
-    ): Pair<Int, Boolean>? {
+        requireLanguageTag: Boolean,
+    ): OkRuTitleEval? {
         if (okRuCyrillicRegex.containsMatchIn(rawTitle)) return null
 
         val withoutExt = okRuFileExtRegex.replace(rawTitle, " ")
@@ -1198,7 +1222,7 @@ class CatalogoGeneralProvider(
 
         if (normalized.isBlank()) return null
 
-        val allTargetTitles = (listOf(primaryTitle) + esAltTitles + enAltTitles).distinct()
+        val allTargetTitles = (listOfNotNull(primaryTitle, originalTitle) + esAltTitles + enAltTitles).distinct()
         val allowedTitleWords = allTargetTitles.flatMap { okRuTokens(it) }.toSet()
 
         if (okRuRejectPhraseRegex.containsMatchIn(normalized)) return null
@@ -1227,7 +1251,8 @@ class CatalogoGeneralProvider(
         }
 
         val hasLatino = latinoTagRegex.containsMatchIn(normalized)
-        if (requireLatino && !hasLatino) return null
+        val hasSpanishTag = spanishTagRegex.containsMatchIn(normalized)
+        if (requireLanguageTag && !hasLatino && !hasSpanishTag) return null
 
         val titleStartsWithYear = allTargetTitles.any { okRuStartsWithYearRegex.containsMatchIn(it.trim()) }
 
@@ -1291,8 +1316,20 @@ class CatalogoGeneralProvider(
             return out.toList()
         }
 
-        val esTargets = buildTargetVariants(listOf(primaryTitle) + esAltTitles)
-        val enTargets = buildTargetVariants(enAltTitles)
+        val rawEsTargets = buildTargetVariants(listOf(primaryTitle) + esAltTitles)
+        val enTargets = buildTargetVariants((listOfNotNull(originalTitle) + enAltTitles).distinct())
+
+        val esTargets = if (requireLanguageTag) {
+            rawEsTargets
+        } else {
+            // En Pasada 2 (sin etiqueta de idioma), prohibir coincidir con títulos iguales al original/inglés
+            val nonSpanishKeys = enTargets
+                .map { dropOptionalParte(dropLeadingArticle(it)) }
+                .toSet()
+            rawEsTargets.filter { t ->
+                t.size >= 2 && dropOptionalParte(dropLeadingArticle(t)) !in nonSpanishKeys
+            }
+        }
 
         fun matchesAny(targets: List<List<String>>): Boolean {
             return targets.any { t ->
@@ -1302,7 +1339,7 @@ class CatalogoGeneralProvider(
         }
 
         val matchedSpanish = matchesAny(esTargets)
-        val matchedEnglish = matchesAny(enTargets)
+        val matchedEnglish = requireLanguageTag && matchesAny(enTargets)
         val matchedDouble = esTargets.any { es ->
             enTargets.any { en ->
                 val pair1 = es + en
@@ -1313,8 +1350,8 @@ class CatalogoGeneralProvider(
 
         if (!matchedSpanish && !matchedEnglish && !matchedDouble) return null
 
-        // Si solo coincidió el título en inglés, siempre exigir etiqueta latino
-        if (matchedEnglish && !matchedSpanish && !matchedDouble && !hasLatino) {
+        // Si solo coincidió el título en inglés, exigir etiqueta de idioma
+        if (matchedEnglish && !matchedSpanish && !matchedDouble && !hasLatino && !hasSpanishTag) {
             return null
         }
 
@@ -1322,12 +1359,21 @@ class CatalogoGeneralProvider(
             matchedSpanish || matchedDouble -> 60
             else -> 45
         }
-        if (hasLatino) score += 40
+        score += when {
+            hasLatino -> 45
+            hasSpanishTag -> 20
+            else -> 0
+        }
         score += yearBonus
-        if (Regex("""\b1080p\b""").containsMatchIn(normalized)) score += 15
-        else if (Regex("""\b720p\b""").containsMatchIn(normalized)) score += 8
 
-        return score to hasYearInTitle
+        val hasHdTag = okRuHdTagRegex.containsMatchIn(normalized)
+        if (Regex("""\b(?:2160p|4k|uhd|1080p|full\s*hd)\b""", RegexOption.IGNORE_CASE).containsMatchIn(normalized)) {
+            score += 20
+        } else if (Regex("""\b720p\b""", RegexOption.IGNORE_CASE).containsMatchIn(normalized)) {
+            score += 10
+        }
+
+        return OkRuTitleEval(score = score, hasYearInTitle = hasYearInTitle, hasHdTag = hasHdTag)
     }
 
     private fun isOkRuDurationValid(
@@ -1350,11 +1396,12 @@ class CatalogoGeneralProvider(
         okApi: MainAPI,
         queries: Collection<String>,
         title: String,
+        originalTitle: String?,
         esAltTitles: List<String>,
         enAltTitles: List<String>,
         searchYear: Int?,
         runtimeMinutes: Int?,
-        requireLatino: Boolean,
+        requireLanguageTag: Boolean,
     ): List<SearchMatch> {
         val scoredByUrl = LinkedHashMap<String, ScoredOkRuCandidate>()
         for (q in queries) {
@@ -1371,22 +1418,25 @@ class CatalogoGeneralProvider(
                 val evaluated = evaluateOkRuTitle(
                     rawTitle = item.name,
                     primaryTitle = title,
+                    originalTitle = originalTitle,
                     esAltTitles = esAltTitles,
                     enAltTitles = enAltTitles,
                     searchYear = searchYear,
-                    requireLatino = requireLatino,
+                    requireLanguageTag = requireLanguageTag,
                 ) ?: continue
                 val existing = scoredByUrl[item.url]
-                if (existing == null || evaluated.first > existing.score) {
+                if (existing == null || evaluated.score > existing.score) {
                     scoredByUrl[item.url] = ScoredOkRuCandidate(
                         item = item,
-                        score = evaluated.first,
-                        hasYearInTitle = evaluated.second,
+                        score = evaluated.score,
+                        hasYearInTitle = evaluated.hasYearInTitle,
+                        hasHdTag = evaluated.hasHdTag,
                     )
                 }
             }
-            val strongMatches = scoredByUrl.values.count { it.score >= 110 }
-            if (strongMatches >= okRuMaxMatches) break
+            // No frenar temprano a menos que ya tengamos candidatos fuertes etiquetados como HD (720p/1080p)
+            val strongHdMatches = scoredByUrl.values.count { it.score >= 115 && it.hasHdTag }
+            if (strongHdMatches >= okRuMaxMatches) break
         }
 
         val bestCandidates = scoredByUrl.values
@@ -1415,7 +1465,7 @@ class CatalogoGeneralProvider(
                 loaded = loaded,
                 seasonSpecific = false,
                 fromAnimeProvider = false,
-                languageRank = if (requireLatino) 3 else 2,
+                languageRank = if (requireLanguageTag) 3 else 2,
             )
         }.filterNotNull()
 
@@ -1429,6 +1479,7 @@ class CatalogoGeneralProvider(
     private suspend fun findOkRuMovieMatches(
         okApi: MainAPI,
         title: String,
+        originalTitle: String?,
         esAltTitles: List<String>,
         enAltTitles: List<String>,
         searchYear: Int?,
@@ -1457,28 +1508,31 @@ class CatalogoGeneralProvider(
             }
         }
 
-        // Pasada 1 (estricta): exige etiqueta "latino" para evitar otros idiomas
+        // Pasada 1 (estricta): exige etiqueta "latino" o "español" para evitar otros idiomas
         var matches = runOkRuSearchPass(
             okApi = okApi,
             queries = strictQueries,
             title = title,
+            originalTitle = originalTitle,
             esAltTitles = esAltTitles,
             enAltTitles = enAltTitles,
             searchYear = searchYear,
             runtimeMinutes = runtimeMinutes,
-            requireLatino = true,
+            requireLanguageTag = true,
         )
 
-        // Pasada 2 (respaldo flexible): sin "latino", solo para títulos en español de >= 2 palabras
-        // distintos al título en inglés (ej. "Rocky II La revancha", "El Caballero de la Noche")
+        // Pasada 2 (respaldo flexible): sin etiqueta de idioma, solo para títulos exclusivamente en español
+        // distintos al título original/inglés (ej. "Rocky II La revancha", "El Caballero de la Noche")
         if (matches.isEmpty()) {
-            val englishComps = enAltTitles.map { comparableName(it).lowercase(Locale.US) }.toSet()
+            val nonSpanishComps = (listOfNotNull(originalTitle) + enAltTitles)
+                .map { comparableName(it).lowercase(Locale.US) }
+                .toSet()
             val spanishCandidates = (esAltTitles + listOf(title))
                 .map { sanitizeOkRuQuery(it) }
                 .filter { clean ->
                     val tokens = okRuTokens(clean)
                     val comp = comparableName(clean).lowercase(Locale.US)
-                    tokens.size >= 2 && comp.isNotBlank() && comp !in englishComps
+                    tokens.size >= 2 && comp.isNotBlank() && comp !in nonSpanishComps
                 }
                 .distinct()
                 .take(2)
@@ -1488,11 +1542,12 @@ class CatalogoGeneralProvider(
                     okApi = okApi,
                     queries = spanishCandidates,
                     title = title,
+                    originalTitle = originalTitle,
                     esAltTitles = esAltTitles,
                     enAltTitles = enAltTitles,
                     searchYear = searchYear,
                     runtimeMinutes = runtimeMinutes,
-                    requireLatino = false,
+                    requireLanguageTag = false,
                 )
             }
         }
@@ -3517,6 +3572,7 @@ class CatalogoGeneralProvider(
         } else {
             val deferred = GeneralDeferredData(
                 title = title,
+                originalTitle = (details.originalTitle ?: details.originalName)?.takeIf { it.isNotBlank() },
                 altTitles = altTitles.takeIf { it.isNotEmpty() },
                 esAltTitles = esAltTitles.takeIf { it.isNotEmpty() },
                 year = year,
@@ -3638,19 +3694,24 @@ class CatalogoGeneralProvider(
     private suspend fun resolveOkRuMovieSources(
         okApi: MainAPI,
         deferred: GeneralDeferredData,
-    ): List<GeneralCrossSource> {
+    ): OkRuMovieResolution {
         val matches = findOkRuMovieMatches(
             okApi = okApi,
             title = deferred.title,
+            originalTitle = deferred.originalTitle,
             esAltTitles = deferred.esAltTitles.orEmpty(),
             enAltTitles = deferred.altTitles.orEmpty(),
             searchYear = deferred.year,
             runtimeMinutes = deferred.runtimeMinutes,
         )
-        return matches.mapNotNull { match ->
+        val sources = matches.mapNotNull { match ->
             val loaded = match.loaded as? MovieLoadResponse ?: return@mapNotNull null
             GeneralCrossSource(match.providerName, loaded.dataUrl)
         }
+        return OkRuMovieResolution(
+            sources = sources,
+            fromStrictPass = matches.any { it.languageRank >= 3 },
+        )
     }
 
     override suspend fun loadLinks(
@@ -3709,17 +3770,17 @@ class CatalogoGeneralProvider(
                             updateMaxQuality(maxOkQuality, link.quality)
                             callback(link)
                         }
-                        val okSources = resolveOkRuMovieSources(okApi, deferred)
-                        if (okSources.isNotEmpty()) {
-                            val (b, t) = playBatch(okSources, okCallback)
+                        val okResult = resolveOkRuMovieSources(okApi, deferred)
+                        if (okResult.sources.isNotEmpty()) {
+                            val (b, t) = playBatch(okResult.sources, okCallback)
                             totalBlocked += b
                             totalSources += t
                         }
-                        // Si OKRu entregó al menos un enlace 720p+, terminar en modo cascada puro
-                        if (linksFound.get() && maxOkQuality.get() >= okRuMinSatisfactoryQuality) {
+                        // Solo cortar la cascada si OKRu vino de Pasada 1 (idioma confirmado) y entregó 720p+
+                        if (okResult.fromStrictPass && linksFound.get() && maxOkQuality.get() >= okRuMinSatisfactoryQuality) {
                             return true
                         }
-                        // Si OKRu no dio enlaces o solo entregó < 720p, mantenerlos y sumar proveedores tradicionales
+                        // En Pasada 2, < 720p o sin resultados: conservar lo de OKRu y sumar proveedores tradicionales
                         val fallbackSources = resolveSources(deferred)
                         if (fallbackSources.isNotEmpty()) {
                             val (b, t) = playBatch(fallbackSources, wrappedCallback)
@@ -3727,7 +3788,7 @@ class CatalogoGeneralProvider(
                             totalSources += t
                         }
                     } else {
-                        // Estrenos recientes (< 90 días): primero proveedores tradicionales para evitar CAM
+                        // Estrenos recientes (< 180 días): primero proveedores tradicionales para evitar CAM
                         val primarySources = resolveSources(deferred)
                         if (primarySources.isNotEmpty()) {
                             val (b, t) = playBatch(primarySources, wrappedCallback)
@@ -3737,8 +3798,8 @@ class CatalogoGeneralProvider(
                         // Último recurso si ningún proveedor tradicional entregó enlaces
                         if (!linksFound.get()) {
                             val okFallback = resolveOkRuMovieSources(okApi, deferred)
-                            if (okFallback.isNotEmpty()) {
-                                val (b, t) = playBatch(okFallback, wrappedCallback)
+                            if (okFallback.sources.isNotEmpty()) {
+                                val (b, t) = playBatch(okFallback.sources, wrappedCallback)
                                 totalBlocked += b
                                 totalSources += t
                             }
@@ -3819,9 +3880,17 @@ class CatalogoGeneralProvider(
     }
 
     private suspend fun resolveSources(deferred: GeneralDeferredData): List<GeneralCrossSource> {
+        val esAlts = deferred.esAltTitles.orEmpty()
+        val enAlts = deferred.altTitles.orEmpty()
+        val combinedAlts = if (!deferred.isTv && !deferred.isAnime) {
+            (esAlts.take(1) + enAlts.take(1) + esAlts.drop(1) + enAlts.drop(1)).distinct()
+        } else {
+            enAlts
+        }
+
         val matches = findMatches(
             title = deferred.title,
-            altTitles = deferred.altTitles.orEmpty(),
+            altTitles = combinedAlts,
             matchName = filterName(deferred.title),
             searchYear = deferred.year,
             isTv = deferred.isTv,
