@@ -641,6 +641,7 @@ class CatalogoGeneralProvider(
     private val okRuNormalizeSepRegex = Regex("""[_\-./$okRuSepClass()\[\]:–—]+""")
     private val okRuRejectWords = setOf(
         "trailer", "teaser", "resumen", "clip", "escena", "escenas", "short", "shorts",
+        "reaccion", "reacciones", "reaction", "react",
         "castellano", "espana", "vose", "subtitulada", "subtitulado", "subbed", "sub", "subs", "subt",
         "cam", "hdcam", "ts", "telesync", "hdts", "screener",
         "dual", "multi",
@@ -672,6 +673,12 @@ class CatalogoGeneralProvider(
     private val okRuTrailingPartNoiseRegex = Regex("""\s+(?:parte|part)\s*\d+(?:\s+\d+)?$""", RegexOption.IGNORE_CASE)
     private val okRuSequelDigitRegex = Regex("""^(?:[2-9]|1\d)$""")
     private val okRuHdTagRegex = Regex("""\b(?:2160p|4k|uhd|1080p|full\s*hd|720p)\b""", RegexOption.IGNORE_CASE)
+    private val okRu60FpsRegex = Regex("""\b60\s*fps\b""", RegexOption.IGNORE_CASE)
+    private val okRuVhsWordRegex = Regex("""\bvhs\b""", RegexOption.IGNORE_CASE)
+    private val okRuSpanishStopwords = setOf(
+        "el", "la", "los", "las", "al", "del", "de", "en", "a", "y", "e", "o", "con", "sin", "por", "para", "un", "una",
+    )
+    private val okRuSpanishVerbEndingRegex = Regex("""^[a-z]{3,}(?:ando|iendo|ar|er|ir)$""")
 
     private val tmdbCacheMs = 15L * 60 * 1000
     private val maxTmdbRamEntries = 50
@@ -887,6 +894,22 @@ class CatalogoGeneralProvider(
     private val latinoTagRegex = Regex("""\b(?:audio\s+latino|latino|lat)\b""", RegexOption.IGNORE_CASE)
     private val dubbedTagRegex = Regex("""\b(?:doblado|doblada|doblaje|dub|dubbed|castellano)\b""", RegexOption.IGNORE_CASE)
     private val subbedTagRegex = Regex("""\b(?:sub\s+espanol|subtitulado|subtitulada|subbed|sub)\b""", RegexOption.IGNORE_CASE)
+    private val primaryNonLatinoRegex = Regex(
+        """\b(?:sub\s*espanol|sub\s*esp|subtitulado|subtitulada|subbed|vose|legendado|castellano|espana|ingles|english|sub)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val primaryFlakyMirrorRegex = Regex("""\bdood(?:stream)?\b""", RegexOption.IGNORE_CASE)
+
+    private fun hasSolidPrimaryLatinoLinks(links: List<ExtractorLink>): Boolean {
+        val nonSubLatino = links.filter { link ->
+            val clean = stripAccents(link.name).replace('_', ' ')
+            !primaryNonLatinoRegex.containsMatchIn(clean) && link.quality !in 1..359
+        }
+        if (nonSubLatino.isEmpty()) return false
+        return nonSubLatino.any { link ->
+            !primaryFlakyMirrorRegex.containsMatchIn(stripAccents(link.name).replace('_', ' '))
+        }
+    }
 
     private fun languageRank(name: String): Int {
         val clean = stripAccents(name)
@@ -1235,6 +1258,43 @@ class CatalogoGeneralProvider(
         return out
     }
 
+    private fun deriveSpanishVerbVariants(titles: List<String>): List<String> {
+        val out = LinkedHashSet<String>()
+        val existing = titles.map { comparableName(it).lowercase(Locale.US) }.toMutableSet()
+        for (raw in titles) {
+            val clean = raw.trim()
+            val words = clean.split(Regex("""\s+""")).filter { it.isNotBlank() }
+            if (words.size < 3) continue
+            val firstOrig = words.first()
+            val firstNorm = stripAccents(firstOrig).lowercase(Locale.US)
+            if (firstNorm.length < 5 || !firstNorm.all { it in 'a'..'z' }) continue
+            val derivedFirst = when {
+                firstNorm.endsWith("ar") -> firstNorm.dropLast(2) + "ando"
+                firstNorm.endsWith("er") || firstNorm.endsWith("ir") -> firstNorm.dropLast(2) + "iendo"
+                firstNorm.endsWith("ando") && firstNorm.length >= 6 -> firstNorm.dropLast(4) + "ar"
+                else -> null
+            } ?: continue
+            val rebuilt = (listOf(derivedFirst) + words.drop(1)).joinToString(" ")
+            val comp = comparableName(rebuilt).lowercase(Locale.US)
+            if (comp.isNotBlank() && existing.add(comp)) {
+                out.add(rebuilt)
+            }
+        }
+        return out.toList()
+    }
+
+    private fun matchesOkRuVerbVariant(itemTokens: List<String>, targetTokens: List<String>): Boolean {
+        if (targetTokens.size < 4 || itemTokens.size != targetTokens.size) return false
+        val itemTail = itemTokens.drop(1)
+        if (itemTail != targetTokens.drop(1)) return false
+        val contentTailCount = itemTail.count { it.length >= 3 && it !in okRuSpanishStopwords }
+        if (contentTailCount < 2) return false
+        val itemVerb = itemTokens.first()
+        val targetVerb = targetTokens.first()
+        if (itemVerb == targetVerb) return false
+        return okRuSpanishVerbEndingRegex.matches(itemVerb) && okRuSpanishVerbEndingRegex.matches(targetVerb)
+    }
+
     private fun matchesOkRuTarget(itemTokens: List<String>, targetTokens: List<String>): Boolean {
         if (itemTokens.isEmpty() || targetTokens.isEmpty()) return false
         if (itemTokens == targetTokens) return true
@@ -1303,6 +1363,7 @@ class CatalogoGeneralProvider(
         originalTitle: String?,
         originalLanguage: String?,
         esAltTitles: List<String>,
+        strictOnlyAltTitles: List<String> = emptyList(),
         enAltTitles: List<String>,
         searchYear: Int?,
         requireLanguageTag: Boolean,
@@ -1330,7 +1391,8 @@ class CatalogoGeneralProvider(
         val bodyNormalized = if (uploaderPrefix != null) normalizeOkRuText(bodyAfterSep, stripTs) else fullNormalized
         if (fullNormalized.isBlank() || bodyNormalized.isBlank()) return null
 
-        val allTargetTitles = (listOfNotNull(primaryTitle, originalTitle) + esAltTitles + enAltTitles).distinct()
+        val effectiveStrictAlts = if (requireLanguageTag) strictOnlyAltTitles else emptyList()
+        val allTargetTitles = (listOfNotNull(primaryTitle, originalTitle) + esAltTitles + effectiveStrictAlts + enAltTitles).distinct()
         val allowedTitleWords = allTargetTitles.flatMap { okRuTokens(it) }.toSet()
 
         if (okRuRejectPhraseRegex.containsMatchIn(fullNormalized)) return null
@@ -1430,7 +1492,7 @@ class CatalogoGeneralProvider(
         }
 
         val isOriginallySpanish = originalLanguage.equals("es", ignoreCase = true)
-        val rawEsTargets = buildTargetVariants(listOf(primaryTitle) + esAltTitles)
+        val rawEsTargets = buildTargetVariants(listOf(primaryTitle) + esAltTitles + effectiveStrictAlts)
         val enTargets = buildTargetVariants(
             (if (isOriginallySpanish) enAltTitles else listOfNotNull(originalTitle) + enAltTitles).distinct()
         )
@@ -1447,7 +1509,9 @@ class CatalogoGeneralProvider(
             }
         }
 
-        fun checkTokens(candidateNorm: String): Pair<Boolean, Boolean>? {
+        val hasExactYear = searchYear != null && foundYears.any { it == searchYear }
+
+        fun checkTokens(candidateNorm: String): Pair<Int, Boolean>? {
             val (itemTokens, altItemTokens) = extractTitleTokens(candidateNorm) ?: return null
             fun matchesAny(targets: List<List<String>>): Boolean {
                 return targets.any { t ->
@@ -1464,9 +1528,19 @@ class CatalogoGeneralProvider(
                     matchesOkRuTarget(itemTokens, pair1) || matchesOkRuTarget(itemTokens, pair2)
                 }
             }
-            if (!matchedSpanish && !matchedEnglish && !matchedDouble) return null
-            if (matchedEnglish && !matchedSpanish && !matchedDouble && !hasLatino) return null
-            return (matchedSpanish || matchedDouble) to matchedEnglish
+            // Solo en Pasada 1 (latino + año exacto): aceptar variante verbal inicial en títulos de >= 4 palabras
+            // (ej. "Salvando al soldado Ryan 1998 LATINO" cuando TMDB solo devuelve "Rescatando al soldado Ryan")
+            val matchedVerbVariant = !matchedSpanish && !matchedDouble && requireLanguageTag && hasLatino && hasExactYear &&
+                esTargets.any { t -> matchesOkRuVerbVariant(itemTokens, t) }
+
+            if (!matchedSpanish && !matchedEnglish && !matchedDouble && !matchedVerbVariant) return null
+            if (matchedEnglish && !matchedSpanish && !matchedDouble && !matchedVerbVariant && !hasLatino) return null
+            val baseScore = when {
+                matchedSpanish || matchedDouble -> 60
+                matchedVerbVariant -> 55
+                else -> 45
+            }
+            return baseScore to matchedEnglish
         }
 
         // Primero intentar título completo; solo si no coincide y hay prefijo de subidor (ej. Sωpнïα┊), probar el cuerpo
@@ -1478,8 +1552,7 @@ class CatalogoGeneralProvider(
             }
             ?: return null
 
-        val isStrongTitle = matchInfo.first
-        var score = if (isStrongTitle) 60 else 45
+        var score = matchInfo.first
         if (hasLatino) score += 45
         score += yearBonus
 
@@ -1489,6 +1562,8 @@ class CatalogoGeneralProvider(
         } else if (Regex("""\b720p\b""", RegexOption.IGNORE_CASE).containsMatchIn(fullNormalized)) {
             score += 18
         }
+        if (okRu60FpsRegex.containsMatchIn(fullNormalized)) score += 8
+        if ("vhs" !in allowedTitleWords && okRuVhsWordRegex.containsMatchIn(fullNormalized)) score -= 20
         if (stripTs) score -= 25
 
         return OkRuTitleEval(
@@ -1574,6 +1649,7 @@ class CatalogoGeneralProvider(
         originalTitle: String?,
         originalLanguage: String?,
         esAltTitles: List<String>,
+        strictOnlyAltTitles: List<String> = emptyList(),
         enAltTitles: List<String>,
         searchYear: Int?,
         runtimeMinutes: Int?,
@@ -1582,38 +1658,43 @@ class CatalogoGeneralProvider(
     ): List<SearchMatch> {
         val scoredByUrl = LinkedHashMap<String, ScoredOkRuCandidate>()
         withTimeoutOrNull(okRuPassSearchDeadlineMs) {
-            for (q in queries) {
-                val result = try {
-                    withTimeoutOrNull(okRuSearchTimeoutMs) { okApi.search(q, 1) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logError(e)
-                    null
-                } ?: continue
-
-                for (item in result.items) {
-                    val evaluated = evaluateOkRuTitle(
-                        rawTitle = item.name,
-                        primaryTitle = title,
-                        originalTitle = originalTitle,
-                        originalLanguage = originalLanguage,
-                        esAltTitles = esAltTitles,
-                        enAltTitles = enAltTitles,
-                        searchYear = searchYear,
-                        requireLanguageTag = requireLanguageTag,
-                        allowTrailingTsExt = allowTrailingTsExt,
-                    ) ?: continue
-                    val existing = scoredByUrl[item.url]
-                    if (existing == null || evaluated.score > existing.score) {
-                        scoredByUrl[item.url] = ScoredOkRuCandidate(
-                            item = item,
-                            score = evaluated.score,
-                            hasYearInTitle = evaluated.hasYearInTitle,
-                            hasHdTag = evaluated.hasHdTag,
-                            hasLatino = evaluated.hasLatino,
-                            hasTrailingTsExt = evaluated.hasTrailingTsExt,
-                        )
+            for (batch in queries.toList().chunked(3)) {
+                val batchResults = batch.amap { q ->
+                    try {
+                        withTimeoutOrNull(okRuSearchTimeoutMs) { okApi.search(q, 1) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        logError(e)
+                        null
+                    }
+                }
+                for (result in batchResults) {
+                    if (result == null) continue
+                    for (item in result.items) {
+                        val evaluated = evaluateOkRuTitle(
+                            rawTitle = item.name,
+                            primaryTitle = title,
+                            originalTitle = originalTitle,
+                            originalLanguage = originalLanguage,
+                            esAltTitles = esAltTitles,
+                            strictOnlyAltTitles = strictOnlyAltTitles,
+                            enAltTitles = enAltTitles,
+                            searchYear = searchYear,
+                            requireLanguageTag = requireLanguageTag,
+                            allowTrailingTsExt = allowTrailingTsExt,
+                        ) ?: continue
+                        val existing = scoredByUrl[item.url]
+                        if (existing == null || evaluated.score > existing.score) {
+                            scoredByUrl[item.url] = ScoredOkRuCandidate(
+                                item = item,
+                                score = evaluated.score,
+                                hasYearInTitle = evaluated.hasYearInTitle,
+                                hasHdTag = evaluated.hasHdTag,
+                                hasLatino = evaluated.hasLatino,
+                                hasTrailingTsExt = evaluated.hasTrailingTsExt,
+                            )
+                        }
                     }
                 }
                 // No frenar temprano a menos que ya tengamos candidatos fuertes etiquetados como HD (720p/1080p)
@@ -1649,7 +1730,7 @@ class CatalogoGeneralProvider(
                     loadedYear = loaded.year,
                     primaryTitle = title,
                     originalTitle = originalTitle,
-                    esAltTitles = esAltTitles,
+                    esAltTitles = if (requireLanguageTag) esAltTitles + strictOnlyAltTitles else esAltTitles,
                     enAltTitles = enAltTitles,
                     searchYear = searchYear,
                     allowTrailingTsExt = allowTrailingTsExt,
@@ -1691,6 +1772,7 @@ class CatalogoGeneralProvider(
         originalTitle: String?,
         originalLanguage: String?,
         esAltTitles: List<String>,
+        spainAltTitles: List<String> = emptyList(),
         enAltTitles: List<String>,
         searchYear: Int?,
         runtimeMinutes: Int?,
@@ -1700,6 +1782,18 @@ class CatalogoGeneralProvider(
         val cacheKey = "okru|${filterName(title)}|$searchYear|$allowTrailingTsExt|$strictOnly|${filter.signature()}"
         val now = System.currentTimeMillis()
         searchCache[cacheKey]?.let { if (now - it.timestamp < it.ttlMs) return it.matches }
+
+        // En Pasada 1 (latino obligatorio) también incluimos títulos de España y variantes verbales
+        // (ej. "Salvar al soldado Ryan" -> "Salvando al soldado Ryan"). Pasada 2 nunca las recibe.
+        val knownComps = (listOfNotNull(title, originalTitle) + esAltTitles + enAltTitles)
+            .map { comparableName(it).lowercase(Locale.US) }
+            .toSet()
+        val spainVerbVariants = deriveSpanishVerbVariants(spainAltTitles)
+        val otherVerbVariants = deriveSpanishVerbVariants(listOf(title) + esAltTitles)
+        val strictOnlyAltTitles = (spainVerbVariants + spainAltTitles + otherVerbVariants)
+            .distinctBy { comparableName(it).lowercase(Locale.US) }
+            .filter { comparableName(it).lowercase(Locale.US) !in knownComps }
+            .take(4)
 
         val strictQueries = LinkedHashSet<String>()
         val cleanPrimary = sanitizeOkRuQuery(title)
@@ -1713,21 +1807,29 @@ class CatalogoGeneralProvider(
                 strictQueries.add("$cleanEs latino")
             }
         }
+        (spainVerbVariants.take(1) + spainAltTitles.take(1)).forEach { alt ->
+            val cleanAlt = sanitizeOkRuQuery(alt)
+            if (cleanAlt.length >= 2 && !cleanAlt.equals(cleanPrimary, ignoreCase = true)) {
+                strictQueries.add("$cleanAlt latino")
+            }
+        }
         enAltTitles.firstOrNull()?.let { enAlt ->
             val cleanEn = sanitizeOkRuQuery(enAlt)
             if (cleanEn.length >= 2 && !cleanEn.equals(cleanPrimary, ignoreCase = true)) {
                 strictQueries.add("$cleanEn latino")
             }
         }
+        val cappedStrictQueries = strictQueries.take(6)
 
         // Pasada 1 (estricta): exige "latino"
         val strictMatches = runOkRuSearchPass(
             okApi = okApi,
-            queries = strictQueries,
+            queries = cappedStrictQueries,
             title = title,
             originalTitle = originalTitle,
             originalLanguage = originalLanguage,
             esAltTitles = esAltTitles,
+            strictOnlyAltTitles = strictOnlyAltTitles,
             enAltTitles = enAltTitles,
             searchYear = searchYear,
             runtimeMinutes = runtimeMinutes,
@@ -1946,6 +2048,14 @@ class CatalogoGeneralProvider(
         "watch_region" to "MX",
         "with_watch_monetization_types" to "flatrate|rent|buy",
     )
+
+    private fun hasAtLeastTwoWords(title: String): Boolean {
+        val cleaned = stripAccents(title)
+            .replace(Regex("""\s*\(?\d{4}\)?\s*$"""), "")
+            .lowercase(Locale.US)
+        val words = Regex("""[a-z0-9]+""").findAll(cleaned).map { it.value }.toList()
+        return words.size >= 2
+    }
 
     private fun rowResults(raw: List<TmdbGeneralResult>): List<TmdbGeneralResult> =
         raw.distinctBy { "${it.isTv}-${it.id ?: it.displayTitle}" }.take(maxRowItems)
@@ -2381,7 +2491,10 @@ class CatalogoGeneralProvider(
                     .distinctBy { it.id ?: it.displayTitle }
                     .take(maxRowItems)
                     .slotShuffle(key, page)
-                val results = ordered.mapNotNull { it.toGeneralSearchResponse(horizontal) }
+                val results = ordered.mapNotNull { media ->
+                    if (media.isMovie && !hasAtLeastTwoWords(media.displayTitle)) return@mapNotNull null
+                    media.toGeneralSearchResponse(horizontal)
+                }
                 return newHomePageResponse(
                     HomePageList(rowTitle, results, horizontal),
                     hasNext = results.isNotEmpty() && aniListRaw.size >= 16,
@@ -2948,7 +3061,10 @@ class CatalogoGeneralProvider(
         }
 
         val shouldShuffle = key != "estrenos_digitales" && key != "tendencias"
-        val ordered = rowResults(raw).let { if (shouldShuffle) it.slotShuffle(key, page) else it }
+        val filteredRaw = raw.filter { item ->
+            item.isTv || hasAtLeastTwoWords(item.displayTitle)
+        }
+        val ordered = rowResults(filteredRaw).let { if (shouldShuffle) it.slotShuffle(key, page) else it }
         val results = ordered.mapNotNull { it.toGeneralSearchResponse(horizontal) }
 
         return newHomePageResponse(
@@ -3947,6 +4063,7 @@ class CatalogoGeneralProvider(
             originalTitle = deferred.originalTitle,
             originalLanguage = deferred.originalLanguage,
             esAltTitles = deferred.esAltTitles.orEmpty(),
+            spainAltTitles = deferred.spainAltTitles.orEmpty(),
             enAltTitles = deferred.altTitles.orEmpty(),
             searchYear = deferred.year,
             runtimeMinutes = deferred.runtimeMinutes,
@@ -4148,17 +4265,14 @@ class CatalogoGeneralProvider(
                             }
                         }
                     } else {
-                        // Estrenos recientes (< 180 días): emitir tradicionales de inmediato y en paralelo
-                        // buscar solo copias estrictas con "latino" (sin .ts) para no frenar enlaces buenos de OKRu
+                        // Estrenos recientes (< 180 días): priorizar tradicionales; OKRu solo entra
+                        // si los tradicionales no entregaron enlaces latinos sólidos (ej. solo subtitulado o DoodStream).
+                        val primaryLinks = Collections.synchronizedList(mutableListOf<ExtractorLink>())
+                        val primaryCb: (ExtractorLink) -> Unit = { link ->
+                            primaryLinks.add(link)
+                            wrappedCallback(link)
+                        }
                         val (primaryStats, strictOkStats) = supervisorScope {
-                            val primaryJob = async {
-                                val primarySources = resolveSources(deferred)
-                                if (primarySources.isNotEmpty()) {
-                                    playBatch(primarySources, wrappedCallback)
-                                } else {
-                                    0 to 0
-                                }
-                            }
                             val okStrictJob = async {
                                 val res = resolveOkRuMovieSources(
                                     okApi,
@@ -4168,34 +4282,51 @@ class CatalogoGeneralProvider(
                                 )
                                 bufferOkRuSources(res)
                             }
-                            primaryJob.await() to okStrictJob.await()
+                            val primarySources = resolveSources(deferred)
+                            val pStats = if (primarySources.isNotEmpty()) {
+                                playBatch(primarySources, primaryCb)
+                            } else {
+                                0 to 0
+                            }
+                            val pSnap = synchronized(primaryLinks) { primaryLinks.toList() }
+                            if (hasSolidPrimaryLatinoLinks(pSnap)) {
+                                // Ya hay buenos enlaces latinos en los plugins de respaldo: cancelar OKRu y omitirlo
+                                okStrictJob.cancel()
+                                pStats to Triple(emptyList<BufferedOkSource>(), 0, 0)
+                            } else {
+                                pStats to okStrictJob.await()
+                            }
                         }
                         totalBlocked += primaryStats.first + strictOkStats.second
                         totalSources += primaryStats.second + strictOkStats.third
 
-                        val strictOkSnap = strictOkStats.first
-                        val strictHdRecent = strictOkSnap.filter {
-                            it.isStrict && !it.isLastResort && it.maxQuality >= okRuMinSatisfactoryQuality
-                        }
-                        if (linksFound.get()) {
-                            // Si los tradicionales sí respondieron (ej. subtítulos o espejo caído), sumar OKRu Latino 720p+
-                            strictHdRecent.forEach { entry ->
-                                entry.subs.forEach(subtitleCallback)
-                                entry.links.forEach(wrappedCallback)
+                        val primaryLinksSnap = synchronized(primaryLinks) { primaryLinks.toList() }
+                        val primarySolid = hasSolidPrimaryLatinoLinks(primaryLinksSnap)
+                        if (!primarySolid) {
+                            val strictOkSnap = strictOkStats.first
+                            val strictHdRecent = strictOkSnap.filter {
+                                it.isStrict && !it.isLastResort && it.maxQuality >= okRuMinSatisfactoryQuality
                             }
-                        } else if (strictOkSnap.isNotEmpty()) {
-                            strictOkSnap.sortedByDescending { it.maxQuality }.forEach { entry ->
-                                entry.subs.forEach(subtitleCallback)
-                                entry.links.forEach(wrappedCallback)
-                            }
-                        } else {
-                            // Último recurso si ni tradicionales ni Pasada 1 de OKRu entregaron enlaces
-                            val okFallback = resolveOkRuMovieSources(okApi, deferred, allowTrailingTsExt = false)
-                            val fallbackOkList = okFallback.strictSources + okFallback.flexibleSources
-                            if (fallbackOkList.isNotEmpty()) {
-                                val (b, t) = playBatch(fallbackOkList, wrappedCallback)
-                                totalBlocked += b
-                                totalSources += t
+                            if (linksFound.get()) {
+                                // Tradicionales solo dieron subtitulado/castellano/<360p/DoodStream: sumar OKRu Latino 720p+
+                                strictHdRecent.forEach { entry ->
+                                    entry.subs.forEach(subtitleCallback)
+                                    entry.links.forEach(wrappedCallback)
+                                }
+                            } else if (strictOkSnap.isNotEmpty()) {
+                                strictOkSnap.sortedByDescending { it.maxQuality }.forEach { entry ->
+                                    entry.subs.forEach(subtitleCallback)
+                                    entry.links.forEach(wrappedCallback)
+                                }
+                            } else {
+                                // Último recurso si ni tradicionales ni Pasada 1 de OKRu entregaron enlaces
+                                val okFallback = resolveOkRuMovieSources(okApi, deferred, allowTrailingTsExt = false)
+                                val fallbackOkList = okFallback.strictSources + okFallback.flexibleSources
+                                if (fallbackOkList.isNotEmpty()) {
+                                    val (b, t) = playBatch(fallbackOkList, wrappedCallback)
+                                    totalBlocked += b
+                                    totalSources += t
+                                }
                             }
                         }
                     }
