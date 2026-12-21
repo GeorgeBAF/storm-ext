@@ -1879,10 +1879,11 @@ class CatalogoGeneralProvider(
                 params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
                     "with_keywords" to "207317",
-                    "primary_release_date.gte" to "2000-01-01",
+                    "without_genres" to "99,10770",
+                    "primary_release_date.gte" to "1980-01-01",
                     "primary_release_date.lte" to daysAgoIso(21),
                     "vote_average.gte" to if (preferPopular) "6.0" else "6.6",
-                    "vote_count.gte" to if (preferPopular) "200" else "450",
+                    "vote_count.gte" to if (preferPopular) "300" else "600",
                 ),
                 maxCycles = 3,
             )
@@ -1895,11 +1896,11 @@ class CatalogoGeneralProvider(
                     "sort_by" to sortBy,
                     "with_genres" to "27|53",
                     "with_keywords" to "3335|12339",
-                    "without_genres" to "10751,99",
-                    "primary_release_date.gte" to "2000-01-01",
+                    "without_genres" to "10751,99,10770",
+                    "primary_release_date.gte" to "1978-01-01",
                     "primary_release_date.lte" to daysAgoIso(45),
                     "vote_average.gte" to "6.0",
-                    "vote_count.gte" to "250",
+                    "vote_count.gte" to if (preferPopular) "350" else "600",
                 ),
                 maxCycles = 3,
             )
@@ -1911,11 +1912,11 @@ class CatalogoGeneralProvider(
                 params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
                     "with_keywords" to "12190|310",
-                    "without_genres" to "10751,99",
-                    "primary_release_date.gte" to "2000-01-01",
+                    "without_genres" to "10751,99,10770",
+                    "primary_release_date.gte" to "1980-01-01",
                     "primary_release_date.lte" to daysAgoIso(45),
                     "vote_average.gte" to "6.3",
-                    "vote_count.gte" to "300",
+                    "vote_count.gte" to "400",
                 ),
             )
             Calendar.TUESDAY -> SpecialTheme(
@@ -1923,11 +1924,11 @@ class CatalogoGeneralProvider(
                 params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
                     "with_keywords" to "9748",
-                    "without_genres" to "10751,99,35",
-                    "primary_release_date.gte" to "2000-01-01",
+                    "without_genres" to "10751,99,35,10770",
+                    "primary_release_date.gte" to "1980-01-01",
                     "primary_release_date.lte" to daysAgoIso(45),
                     "vote_average.gte" to "6.5",
-                    "vote_count.gte" to "350",
+                    "vote_count.gte" to "450",
                 ),
             )
             Calendar.WEDNESDAY -> SpecialTheme(
@@ -1935,11 +1936,11 @@ class CatalogoGeneralProvider(
                 params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
                     "with_keywords" to "4379",
-                    "without_genres" to "10751,99",
-                    "primary_release_date.gte" to "2000-01-01",
+                    "without_genres" to "10751,99,10770",
+                    "primary_release_date.gte" to "1980-01-01",
                     "primary_release_date.lte" to daysAgoIso(45),
                     "vote_average.gte" to "6.4",
-                    "vote_count.gte" to "300",
+                    "vote_count.gte" to "400",
                 ),
             )
             Calendar.THURSDAY -> SpecialTheme(
@@ -1947,11 +1948,11 @@ class CatalogoGeneralProvider(
                 params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
                     "with_keywords" to "10349|4458",
-                    "without_genres" to "10751,99",
-                    "primary_release_date.gte" to "2000-01-01",
+                    "without_genres" to "10751,99,10770",
+                    "primary_release_date.gte" to "1979-01-01",
                     "primary_release_date.lte" to daysAgoIso(45),
                     "vote_average.gte" to "6.3",
-                    "vote_count.gte" to "300",
+                    "vote_count.gte" to "400",
                 ),
             )
             Calendar.FRIDAY -> SpecialTheme(
@@ -1959,11 +1960,11 @@ class CatalogoGeneralProvider(
                 params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
                     "with_keywords" to "779",
-                    "without_genres" to "10751,99",
-                    "primary_release_date.gte" to "2000-01-01",
+                    "without_genres" to "10751,99,10770",
+                    "primary_release_date.gte" to "1973-01-01",
                     "primary_release_date.lte" to daysAgoIso(45),
                     "vote_average.gte" to "6.4",
-                    "vote_count.gte" to "250",
+                    "vote_count.gte" to "350",
                 ),
             )
             Calendar.SATURDAY -> SpecialTheme(
@@ -1971,24 +1972,110 @@ class CatalogoGeneralProvider(
                 params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
                     "with_keywords" to "10051|703",
-                    "without_genres" to "10751,99",
-                    "primary_release_date.gte" to "2000-01-01",
+                    "without_genres" to "10751,99,10770",
+                    "primary_release_date.gte" to "1980-01-01",
                     "primary_release_date.lte" to daysAgoIso(45),
                     "vote_average.gte" to "6.6",
-                    "vote_count.gte" to "350",
+                    "vote_count.gte" to "500",
                 ),
             )
             else -> SpecialTheme(
                 title = "Especial: Éxitos Imprescindibles",
                 params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
-                    "primary_release_date.gte" to "2000-01-01",
+                    "primary_release_date.gte" to "1980-01-01",
                     "primary_release_date.lte" to daysAgoIso(95),
-                    "without_genres" to "10751,16,99",
-                    "vote_average.gte" to "7.4",
-                    "vote_count.gte" to "2500",
+                    "without_genres" to "10751,16,99,10770",
+                    "vote_average.gte" to "7.5",
+                    "vote_count.gte" to "3500",
                 ),
                 maxCycles = 3,
+            )
+        }
+    }
+
+    private fun currentClassicTheme(): SpecialTheme {
+        val baseExcluded = "16,99,10751,10770"
+        return when (positiveMod(slotSeed(), 6)) {
+            0 -> SpecialTheme(
+                title = "Clásicos Populares: Taquillazos 90s",
+                params = mapOf(
+                    "sort_by" to "revenue.desc",
+                    "with_original_language" to "en",
+                    "without_genres" to baseExcluded,
+                    "primary_release_date.gte" to "1990-01-01",
+                    "primary_release_date.lte" to "1999-12-31",
+                    "vote_average.gte" to "6.3",
+                    "vote_count.gte" to "1200",
+                ),
+                maxCycles = 3,
+            )
+            1 -> SpecialTheme(
+                title = "Clásicos Populares: Imprescindibles 70s–90s",
+                params = mapOf(
+                    "sort_by" to "vote_count.desc",
+                    "with_original_language" to "en",
+                    "without_genres" to baseExcluded,
+                    "primary_release_date.gte" to "1970-01-01",
+                    "primary_release_date.lte" to "1999-12-31",
+                    "vote_average.gte" to "7.2",
+                    "vote_count.gte" to "3000",
+                ),
+                maxCycles = 3,
+            )
+            2 -> SpecialTheme(
+                title = "Clásicos Populares: Acción y Sci-Fi 80s–90s",
+                params = mapOf(
+                    "sort_by" to "vote_count.desc",
+                    "with_genres" to "28|878|12",
+                    "with_original_language" to "en",
+                    "without_genres" to baseExcluded,
+                    "primary_release_date.gte" to "1980-01-01",
+                    "primary_release_date.lte" to "1999-12-31",
+                    "vote_average.gte" to "6.4",
+                    "vote_count.gte" to "1500",
+                ),
+                maxCycles = 3,
+            )
+            3 -> SpecialTheme(
+                title = "Clásicos Populares: Taquillazos 70s–80s",
+                params = mapOf(
+                    "sort_by" to "revenue.desc",
+                    "with_original_language" to "en",
+                    "without_genres" to baseExcluded,
+                    "primary_release_date.gte" to "1970-01-01",
+                    "primary_release_date.lte" to "1989-12-31",
+                    "vote_average.gte" to "6.5",
+                    "vote_count.gte" to "1000",
+                ),
+                maxCycles = 3,
+            )
+            4 -> SpecialTheme(
+                title = "Clásicos Populares: Thrillers, Crimen y Terror",
+                params = mapOf(
+                    "sort_by" to "vote_count.desc",
+                    "with_genres" to "53|80|27|9648",
+                    "with_original_language" to "en",
+                    "without_genres" to baseExcluded,
+                    "primary_release_date.gte" to "1975-01-01",
+                    "primary_release_date.lte" to "1999-12-31",
+                    "vote_average.gte" to "6.6",
+                    "vote_count.gte" to "1500",
+                ),
+                maxCycles = 3,
+            )
+            else -> SpecialTheme(
+                title = "Clásicos Populares: En Tendencia Hoy",
+                params = mxDigitalMovieParams + mapOf(
+                    "sort_by" to "popularity.desc",
+                    "with_original_language" to "en",
+                    "without_genres" to baseExcluded,
+                    "primary_release_date.gte" to "1975-01-01",
+                    "primary_release_date.lte" to "1999-12-31",
+                    "vote_average.gte" to "6.5",
+                    "vote_count.gte" to "1200",
+                ),
+                maxCycles = 2,
             )
         }
     }
@@ -1998,6 +2085,7 @@ class CatalogoGeneralProvider(
         mainPage("tendencias", "Tendencias de la Semana", false),
         mainPage("especial_dinamico", "Especial del Día", false),
         mainPage("mejor_calificadas_curadas", "Mejores Puntuadas", false),
+        mainPage("clasicos_populares", "Clásicos Populares", false),
         mainPage("series_adictivas", "Series Adictivas", false),
         mainPage("accion_r", "Acción Sin Censura", false),
         mainPage("scifi_oscuro", "Sci-Fi Oscuro y Distopías", false),
@@ -2074,6 +2162,23 @@ class CatalogoGeneralProvider(
                     theme.params,
                     maxCycles = theme.maxCycles,
                 )
+            }
+
+            "clasicos_populares" -> {
+                val theme = currentClassicTheme()
+                rowTitle = theme.title
+                val pageOffset = if (theme.maxCycles > 1) {
+                    positiveMod((slotSeed() / 6) + theme.title.hashCode(), theme.maxCycles)
+                } else {
+                    0
+                }
+                val targetPage = page + pageOffset
+                val picked = tmdbDiscover("/discover/movie", targetPage, theme.params, cacheOnDisk = page == 1)
+                if (picked.isEmpty() && targetPage != page) {
+                    tmdbDiscover("/discover/movie", page, theme.params, cacheOnDisk = page == 1)
+                } else {
+                    picked
+                }
             }
 
             "mejor_calificadas_curadas" -> if (recentMode) {
@@ -3080,7 +3185,9 @@ class CatalogoGeneralProvider(
             .toNewSearchResponseList()
     }
 
-    private val maxDirectSearchResults = 10
+    private val maxDirectSearchPages = 2
+    private val searchMinVotes = 100
+    private val searchMinPopularity = 10.0
     private val docQueryRegex = Regex("""\b(?:documental|documentales|documentary|docu)\b""", RegexOption.IGNORE_CASE)
 
     private data class ScoredSearchResult(
@@ -3091,13 +3198,14 @@ class CatalogoGeneralProvider(
         val hasPoster: Boolean,
         val isDoc: Boolean,
         val isVeryOld: Boolean,
-        val isKnown: Boolean,
+        val isPopularMatch: Boolean,
         val totalScore: Double,
     )
 
     private fun filterAndRankSearchResults(
         query: String,
         raw: List<TmdbGeneralResult>,
+        allowFallback: Boolean,
     ): List<TmdbGeneralResult> {
         val candidates = raw.filter {
             it.mediaType != "person" &&
@@ -3164,11 +3272,15 @@ class CatalogoGeneralProvider(
             val isRecent = year != null && year >= currentYear - 1
             val isVeryOld = year != null && year < 1990
 
-            val isKnown = hasPoster && (
-                votes >= 35 ||
-                    pop >= 8.0 ||
-                    (isRecent && (votes >= 3 || pop >= 2.0 || titleTier >= 3)) ||
-                    (titleTier == 4 && (votes >= 10 || pop >= 2.5))
+            // Filtrado por popularidad/votos en lugar de un tope fijo de resultados
+            val isPopularMatch = hasPoster && (
+                when {
+                    titleTier >= 1 -> votes >= searchMinVotes || pop >= searchMinPopularity
+                    else -> votes >= 400 || pop >= 18.0
+                } ||
+                    (isRecent && titleTier >= 2 && (votes >= 10 || pop >= 3.0)) ||
+                    (isRecent && titleTier >= 3 && (votes >= 2 || pop >= 1.5)) ||
+                    (titleTier == 4 && (votes >= 35 || pop >= 4.5))
                 )
 
             val titleScore = when (titleTier) {
@@ -3178,10 +3290,10 @@ class CatalogoGeneralProvider(
                 1 -> 25.0
                 else -> 0.0
             }
-            val popScore = ln(1.0 + votes.toDouble()) * 7.0 + ln(1.0 + pop) * 5.0
+            val popScore = ln(1.0 + votes.toDouble()) * 8.0 + ln(1.0 + pop) * 5.5
             val posterPenalty = if (hasPoster) 0.0 else -45.0
             val docPenalty = if (isDoc && !queryMentionsDoc && titleTier < 4) -40.0 else 0.0
-            val oldObscurePenalty = if (isVeryOld && votes < 300) -25.0 else 0.0
+            val oldObscurePenalty = if (isVeryOld && votes < 350) -25.0 else 0.0
 
             ScoredSearchResult(
                 item = item,
@@ -3191,13 +3303,14 @@ class CatalogoGeneralProvider(
                 hasPoster = hasPoster,
                 isDoc = isDoc,
                 isVeryOld = isVeryOld,
-                isKnown = isKnown,
+                isPopularMatch = isPopularMatch,
                 totalScore = titleScore + popScore + posterPenalty + docPenalty + oldObscurePenalty,
             )
         }
 
-        var pool = scored.filter { it.isKnown }
+        var pool = scored.filter { it.isPopularMatch }
         if (pool.isEmpty()) {
+            if (!allowFallback) return emptyList()
             val fallback = scored.filter { it.hasPoster && it.titleTier >= 1 }
                 .ifEmpty { scored.filter { it.hasPoster } }
                 .ifEmpty { scored }
@@ -3212,23 +3325,18 @@ class CatalogoGeneralProvider(
         }
 
         if (!queryMentionsDoc && pool.any { !it.isDoc }) {
-            pool = pool.filterNot { it.isDoc && it.votes < 200 && it.titleTier < 4 }
+            pool = pool.filterNot { it.isDoc && it.votes < 250 && it.titleTier < 4 }
         }
         if (pool.any { it.titleTier >= 2 }) {
             pool = pool.filter {
                 it.titleTier >= 2 ||
-                    (it.titleTier == 1 && (it.votes >= 150 || it.popularity >= 12.0)) ||
-                    it.votes >= 800 ||
+                    (it.titleTier == 1 && (it.votes >= 200 || it.popularity >= 15.0)) ||
+                    it.votes >= 1000 ||
                     it.popularity >= 30.0
             }
         }
-        if (pool.any { it.titleTier == 4 && (it.votes >= 200 || it.popularity >= 15.0) }) {
-            pool = pool.filter {
-                it.titleTier >= 2 || it.votes >= 300 || it.popularity >= 20.0
-            }
-        }
-        val withoutOldObscure = pool.filterNot { it.isVeryOld && it.votes < 150 && it.titleTier < 4 }
-        if (withoutOldObscure.size >= 2) {
+        val withoutOldObscure = pool.filterNot { it.isVeryOld && it.votes < 200 && it.titleTier < 4 }
+        if (withoutOldObscure.isNotEmpty()) {
             pool = withoutOldObscure
         }
 
@@ -3238,7 +3346,6 @@ class CatalogoGeneralProvider(
                     .thenByDescending { it.votes }
                     .thenByDescending { it.popularity }
             )
-            .take(maxDirectSearchResults)
             .map { it.item }
     }
 
@@ -3254,19 +3361,19 @@ class CatalogoGeneralProvider(
             return executeFilteredSearch(body, page)
         }
 
-        if (page > 1) return emptyList<SearchResponse>().toNewSearchResponseList()
+        if (page > maxDirectSearchPages) return emptyList<SearchResponse>().toNewSearchResponseList()
 
         val tmdbRaw = parseJson<TmdbGeneralPageResult>(
             tmdbGet(
                 "/search/multi",
                 buildMap {
                     put("query", trimmed)
-                    put("page", "1")
+                    put("page", "$page")
                 }
             )
         ).results.orEmpty()
 
-        return filterAndRankSearchResults(trimmed, tmdbRaw)
+        return filterAndRankSearchResults(trimmed, tmdbRaw, allowFallback = page == 1)
             .mapNotNull { it.toGeneralSearchResponse() }
             .toNewSearchResponseList()
     }
