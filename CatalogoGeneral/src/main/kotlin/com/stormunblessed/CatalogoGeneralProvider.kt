@@ -193,6 +193,7 @@ data class GeneralDeferredData(
     @JsonProperty("originalLanguage") val originalLanguage: String? = null,
     @JsonProperty("altTitles") val altTitles: List<String>? = null,
     @JsonProperty("esAltTitles") val esAltTitles: List<String>? = null,
+    @JsonProperty("spainAltTitles") val spainAltTitles: List<String>? = null,
     @JsonProperty("year") val year: Int? = null,
     @JsonProperty("isTv") val isTv: Boolean = false,
     @JsonProperty("isAnime") val isAnime: Boolean = false,
@@ -460,7 +461,7 @@ class CatalogoGeneralProvider(
 
     private val latAmCountries = setOf("MX", "AR", "CO", "CL", "PE", "EC", "VE", "UY", "BO", "PY", "CR", "PA", "GT", "DO")
 
-    private fun buildSpanishAltTitles(
+    private fun buildLatAmAltTitles(
         details: TmdbGeneralDetails,
         primaryTitle: String,
     ): List<String> {
@@ -479,31 +480,57 @@ class CatalogoGeneralProvider(
         val altList = details.alternativeTitles?.results.orEmpty() +
             details.alternativeTitles?.titles.orEmpty()
 
-        // 1) Priorizar Latinoamérica (MX primero, luego resto de LatAm)
+        // Priorizar Latinoamérica (MX primero, luego resto de LatAm), excluyendo títulos exclusivos de España
         altList.filter { it.country.equals("MX", ignoreCase = true) }
             .forEach { addIfUseful(it.title) }
         altList.filter { it.country?.uppercase(Locale.US) in latAmCountries && !it.country.equals("MX", ignoreCase = true) }
             .forEach { addIfUseful(it.title) }
 
-        val esTranslations = details.translations?.translations.orEmpty()
-            .filter { it.lang.equals("es", ignoreCase = true) }
+        val latAmTranslations = details.translations?.translations.orEmpty()
+            .filter { it.lang.equals("es", ignoreCase = true) && !it.country.equals("ES", ignoreCase = true) }
             .sortedByDescending {
                 when (it.country?.uppercase(Locale.US)) {
-                    "MX" -> 3
-                    in latAmCountries -> 2
-                    "ES" -> 1
+                    "MX" -> 2
+                    in latAmCountries -> 1
                     else -> 0
                 }
             }
-        esTranslations.forEach { t ->
+        latAmTranslations.forEach { t ->
             addIfUseful(t.data?.title ?: t.data?.name)
         }
 
-        // 2) Títulos alternativos de España como respaldo (ej. Furia en la carretera, El origen de un imperio)
+        return out.take(3)
+    }
+
+    private fun buildSpainAltTitles(
+        details: TmdbGeneralDetails,
+        primaryTitle: String,
+        latAmAltTitles: List<String>,
+    ): List<String> {
+        val seen = HashSet<String>()
+        (listOf(primaryTitle) + latAmAltTitles).forEach {
+            seen.add(comparableName(it).lowercase(Locale.US))
+        }
+        val out = mutableListOf<String>()
+
+        fun addIfUseful(candidate: String?) {
+            val clean = candidate?.trim()?.takeIf { it.length >= 2 } ?: return
+            if (!isLatinSearchable(clean)) return
+            val comp = comparableName(clean).lowercase(Locale.US)
+            if (comp.isBlank() || !seen.add(comp)) return
+            out.add(clean)
+        }
+
+        details.translations?.translations.orEmpty()
+            .filter { it.lang.equals("es", ignoreCase = true) && it.country.equals("ES", ignoreCase = true) }
+            .forEach { t -> addIfUseful(t.data?.title ?: t.data?.name) }
+
+        val altList = details.alternativeTitles?.results.orEmpty() +
+            details.alternativeTitles?.titles.orEmpty()
         altList.filter { it.country.equals("ES", ignoreCase = true) }
             .forEach { addIfUseful(it.title) }
 
-        return out.take(4)
+        return out.take(2)
     }
 
     private fun buildAltTitles(
@@ -584,18 +611,21 @@ class CatalogoGeneralProvider(
             }
         }
 
-    private val providerSearchTimeoutMs = 5_000L
+    private val providerSearchTimeoutMs = 3_500L
     private val animeSearchTimeoutMs = 6_000L
     private val animeLoadTimeoutMs = 7_000L
-    private val findMatchesDeadlineMs = 6_000L
+    private val findMatchesDeadlineMs = 4_500L
+    private val fallbackLoadLinksTimeoutMs = 6_000L
     private val animeFindMatchesDeadlineMs = 9_000L
     private val maxMatchesForFallback = 8
     private val maxLoadsForFallback = 10
     private val maxGeneralLoadsForAnime = 4
     private val maxCandidatesPerProvider = 2
 
-    private val okRuSearchTimeoutMs = 5_500L
-    private val okRuLoadTimeoutMs = 5_500L
+    private val okRuSearchTimeoutMs = 3_500L
+    private val okRuPassSearchDeadlineMs = 7_500L
+    private val okRuLoadTimeoutMs = 3_500L
+    private val okRuLoadLinksTimeoutMs = 4_500L
     private val okRuMaxCandidatesToLoad = 6
     private val okRuMaxMatches = 3
     private val okRuMinSatisfactoryQuality = 720
@@ -1382,6 +1412,53 @@ class CatalogoGeneralProvider(
         return OkRuTitleEval(score = score, hasYearInTitle = hasYearInTitle, hasHdTag = hasHdTag, hasLatino = hasLatino)
     }
 
+    private fun isOkRuLoadedMetadataValid(
+        loadedName: String,
+        loadedYear: Int?,
+        primaryTitle: String,
+        originalTitle: String?,
+        esAltTitles: List<String>,
+        enAltTitles: List<String>,
+        searchYear: Int?,
+    ): Boolean {
+        if (searchYear != null && loadedYear != null && abs(loadedYear - searchYear) > 1) {
+            return false
+        }
+        if (loadedName.isBlank()) return true
+        if (okRuCyrillicRegex.containsMatchIn(loadedName)) return false
+
+        val withoutExt = okRuFileExtRegex.replace(loadedName, " ")
+        val normalized = stripAccents(withoutExt)
+            .lowercase(Locale.US)
+            .replace(Regex("""[_\-./|()\[\]:–—]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (normalized.isBlank()) return true
+
+        val allTargetTitles = (listOfNotNull(primaryTitle, originalTitle) + esAltTitles + enAltTitles).distinct()
+        val allowedTitleWords = allTargetTitles.flatMap { okRuTokens(it) }.toSet()
+
+        if (okRuRejectPhraseRegex.containsMatchIn(normalized)) return false
+        val tokens = normalized.split(' ').filter { it.isNotBlank() }
+        if (tokens.any { it in okRuRejectWords && it !in allowedTitleWords }) return false
+
+        val targetAllowsPartOne = allTargetTitles.any { okRuPartOneRegex.containsMatchIn(stripAccents(it)) }
+        if (!targetAllowsPartOne && okRuPartOneRegex.containsMatchIn(normalized)) return false
+
+        val titleEmbeddedYears = allTargetTitles
+            .flatMap { okRuYearRegex.findAll(it).mapNotNull { m -> m.groupValues[1].toIntOrNull() }.toList() }
+            .toSet()
+        val foundYears = okRuYearRegex.findAll(normalized)
+            .mapNotNull { it.groupValues[1].toIntOrNull() }
+            .filter { it !in titleEmbeddedYears }
+            .toList()
+        if (searchYear != null && foundYears.isNotEmpty() && foundYears.none { abs(it - searchYear) <= 1 }) {
+            return false
+        }
+
+        return true
+    }
+
     private fun isOkRuDurationValid(
         durationMin: Int?,
         expectedRuntimeMin: Int?,
@@ -1411,41 +1488,43 @@ class CatalogoGeneralProvider(
         requireLanguageTag: Boolean,
     ): List<SearchMatch> {
         val scoredByUrl = LinkedHashMap<String, ScoredOkRuCandidate>()
-        for (q in queries) {
-            val result = try {
-                withTimeoutOrNull(okRuSearchTimeoutMs) { okApi.search(q, 1) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logError(e)
-                null
-            } ?: continue
+        withTimeoutOrNull(okRuPassSearchDeadlineMs) {
+            for (q in queries) {
+                val result = try {
+                    withTimeoutOrNull(okRuSearchTimeoutMs) { okApi.search(q, 1) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logError(e)
+                    null
+                } ?: continue
 
-            for (item in result.items) {
-                val evaluated = evaluateOkRuTitle(
-                    rawTitle = item.name,
-                    primaryTitle = title,
-                    originalTitle = originalTitle,
-                    originalLanguage = originalLanguage,
-                    esAltTitles = esAltTitles,
-                    enAltTitles = enAltTitles,
-                    searchYear = searchYear,
-                    requireLanguageTag = requireLanguageTag,
-                ) ?: continue
-                val existing = scoredByUrl[item.url]
-                if (existing == null || evaluated.score > existing.score) {
-                    scoredByUrl[item.url] = ScoredOkRuCandidate(
-                        item = item,
-                        score = evaluated.score,
-                        hasYearInTitle = evaluated.hasYearInTitle,
-                        hasHdTag = evaluated.hasHdTag,
-                        hasLatino = evaluated.hasLatino,
-                    )
+                for (item in result.items) {
+                    val evaluated = evaluateOkRuTitle(
+                        rawTitle = item.name,
+                        primaryTitle = title,
+                        originalTitle = originalTitle,
+                        originalLanguage = originalLanguage,
+                        esAltTitles = esAltTitles,
+                        enAltTitles = enAltTitles,
+                        searchYear = searchYear,
+                        requireLanguageTag = requireLanguageTag,
+                    ) ?: continue
+                    val existing = scoredByUrl[item.url]
+                    if (existing == null || evaluated.score > existing.score) {
+                        scoredByUrl[item.url] = ScoredOkRuCandidate(
+                            item = item,
+                            score = evaluated.score,
+                            hasYearInTitle = evaluated.hasYearInTitle,
+                            hasHdTag = evaluated.hasHdTag,
+                            hasLatino = evaluated.hasLatino,
+                        )
+                    }
                 }
+                // No frenar temprano a menos que ya tengamos candidatos fuertes etiquetados como HD (720p/1080p)
+                val strongHdMatches = scoredByUrl.values.count { it.score >= 120 && it.hasHdTag }
+                if (strongHdMatches >= okRuMaxMatches) break
             }
-            // No frenar temprano a menos que ya tengamos candidatos fuertes etiquetados como HD (720p/1080p)
-            val strongHdMatches = scoredByUrl.values.count { it.score >= 120 && it.hasHdTag }
-            if (strongHdMatches >= okRuMaxMatches) break
         }
 
         val bestCandidates = scoredByUrl.values
@@ -1465,6 +1544,18 @@ class CatalogoGeneralProvider(
             } ?: return@amap null
 
             if (loaded !is MovieLoadResponse) return@amap null
+            if (!isOkRuLoadedMetadataValid(
+                    loadedName = loaded.name,
+                    loadedYear = loaded.year,
+                    primaryTitle = title,
+                    originalTitle = originalTitle,
+                    esAltTitles = esAltTitles,
+                    enAltTitles = enAltTitles,
+                    searchYear = searchYear,
+                )
+            ) {
+                return@amap null
+            }
             if (!isOkRuDurationValid(loaded.duration, runtimeMinutes, candidate.hasYearInTitle)) {
                 return@amap null
             }
@@ -3499,7 +3590,7 @@ class CatalogoGeneralProvider(
                 this.plot = plot
                 this.score = score
                 this.tags = tags
-                this.duration = durationSec
+                this.duration = media.duration
             }
         }
 
@@ -3577,7 +3668,8 @@ class CatalogoGeneralProvider(
         val title = details.displayTitle.takeIf { it.isNotBlank() } ?: return null
         val isAnime = details.isAnime
         val altTitles = buildAltTitles(details, title, isAnime)
-        val esAltTitles = if (!isTv && !isAnime) buildSpanishAltTitles(details, title) else emptyList()
+        val esAltTitles = if (!isTv && !isAnime) buildLatAmAltTitles(details, title) else emptyList()
+        val spainAltTitles = if (!isTv && !isAnime) buildSpainAltTitles(details, title, esAltTitles) else emptyList()
         val type = if (isTv) TvType.TvSeries else TvType.Movie
         val year = data.year ?: details.year
         val poster = getImageUrl(details.posterPath)
@@ -3602,6 +3694,7 @@ class CatalogoGeneralProvider(
                 originalLanguage = details.originalLanguage?.takeIf { it.isNotBlank() },
                 altTitles = altTitles.takeIf { it.isNotEmpty() },
                 esAltTitles = esAltTitles.takeIf { it.isNotEmpty() },
+                spainAltTitles = spainAltTitles.takeIf { it.isNotEmpty() },
                 year = year,
                 isTv = false,
                 isAnime = isAnime,
@@ -3615,7 +3708,7 @@ class CatalogoGeneralProvider(
                 this.plot = details.overview
                 this.score = score
                 this.tags = tags
-                this.duration = details.runtime?.let { it * 60 }
+                this.duration = details.runtime
             }
         }
     }
@@ -3773,7 +3866,9 @@ class CatalogoGeneralProvider(
             allowed.amap { source ->
                 getApiFromNameNull(source.apiName)?.let {
                     try {
-                        it.loadLinks(source.dataUrl, isCasting, subtitleCallback, linkCallback)
+                        withTimeoutOrNull(fallbackLoadLinksTimeoutMs) {
+                            it.loadLinks(source.dataUrl, isCasting, subtitleCallback, linkCallback)
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -3815,12 +3910,14 @@ class CatalogoGeneralProvider(
                                     val srcLinks = Collections.synchronizedList(mutableListOf<ExtractorLink>())
                                     val srcSubs = Collections.synchronizedList(mutableListOf<SubtitleFile>())
                                     try {
-                                        api.loadLinks(
-                                            src.dataUrl,
-                                            isCasting,
-                                            { sub -> srcSubs.add(sub) },
-                                            { link -> srcLinks.add(link) },
-                                        )
+                                        withTimeoutOrNull(okRuLoadLinksTimeoutMs) {
+                                            api.loadLinks(
+                                                src.dataUrl,
+                                                isCasting,
+                                                { sub -> srcSubs.add(sub) },
+                                                { link -> srcLinks.add(link) },
+                                            )
+                                        }
                                     } catch (e: CancellationException) {
                                         throw e
                                     } catch (e: Exception) {
@@ -3976,9 +4073,10 @@ class CatalogoGeneralProvider(
 
     private suspend fun resolveSources(deferred: GeneralDeferredData): List<GeneralCrossSource> {
         val esAlts = deferred.esAltTitles.orEmpty()
+        val spainAlts = deferred.spainAltTitles.orEmpty()
         val enAlts = deferred.altTitles.orEmpty()
         val combinedAlts = if (!deferred.isTv && !deferred.isAnime) {
-            (esAlts.take(1) + enAlts.take(1) + esAlts.drop(1) + enAlts.drop(1)).distinct()
+            (esAlts.take(1) + spainAlts.take(1) + enAlts.take(1) + esAlts.drop(1) + spainAlts.drop(1) + enAlts.drop(1)).distinct()
         } else {
             enAlts
         }
