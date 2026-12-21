@@ -4,10 +4,7 @@ import android.widget.Toast
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.cloudstream3.APIHolder.apis
 import com.lagradost.cloudstream3.APIHolder.getApiFromNameNull
-import com.lagradost.cloudstream3.AnimeLoadResponse
-import com.lagradost.cloudstream3.AnimeSearchResponse
 import com.lagradost.cloudstream3.CommonActivity
-import com.lagradost.cloudstream3.DubStatus
 import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
@@ -59,6 +56,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
+import kotlin.math.ln
 import kotlin.random.Random
 
 data class CatalogoGeneralData(
@@ -167,9 +165,6 @@ data class TmdbGeneralDetails(
 ) {
     val displayTitle get() = title ?: name ?: originalTitle ?: originalName ?: ""
     val year get() = (releaseDate ?: firstAirDate)?.take(4)?.toIntOrNull()
-    val isAnime: Boolean
-        get() = genres.orEmpty().any { it.id == 16 } &&
-            originalLanguage?.lowercase(Locale.US) in setOf("ja", "zh", "ko")
 }
 
 data class TmdbGeneralGenre(
@@ -205,76 +200,6 @@ data class GeneralDeferredData(
     @JsonProperty("releaseDate") val releaseDate: String? = null,
 )
 
-data class AniListPageEnvelope(
-    @JsonProperty("data") val data: AniListPageData? = null,
-)
-
-data class AniListPageData(
-    @JsonProperty("Page") val page: AniListPage? = null,
-)
-
-data class AniListPage(
-    @JsonProperty("pageInfo") val pageInfo: AniListPageInfo? = null,
-    @JsonProperty("media") val media: List<AniListMedia>? = null,
-)
-
-data class AniListPageInfo(
-    @JsonProperty("hasNextPage") val hasNextPage: Boolean? = null,
-)
-
-data class AniListMediaEnvelope(
-    @JsonProperty("data") val data: AniListMediaData? = null,
-)
-
-data class AniListMediaData(
-    @JsonProperty("Media") val media: AniListMedia? = null,
-)
-
-data class AniListTitle(
-    @JsonProperty("romaji") val romaji: String? = null,
-    @JsonProperty("english") val english: String? = null,
-    @JsonProperty("native") val native: String? = null,
-)
-
-data class AniListCoverImage(
-    @JsonProperty("large") val large: String? = null,
-    @JsonProperty("extraLarge") val extraLarge: String? = null,
-)
-
-data class AniListFuzzyDate(
-    @JsonProperty("year") val year: Int? = null,
-)
-
-data class AniListNextAiring(
-    @JsonProperty("episode") val episode: Int? = null,
-)
-
-data class AniListMedia(
-    @JsonProperty("id") val id: Int? = null,
-    @JsonProperty("title") val title: AniListTitle? = null,
-    @JsonProperty("synonyms") val synonyms: List<String>? = null,
-    @JsonProperty("format") val format: String? = null,
-    @JsonProperty("status") val status: String? = null,
-    @JsonProperty("episodes") val episodes: Int? = null,
-    @JsonProperty("nextAiringEpisode") val nextAiringEpisode: AniListNextAiring? = null,
-    @JsonProperty("seasonYear") val seasonYear: Int? = null,
-    @JsonProperty("startDate") val startDate: AniListFuzzyDate? = null,
-    @JsonProperty("duration") val duration: Int? = null,
-    @JsonProperty("averageScore") val averageScore: Int? = null,
-    @JsonProperty("genres") val genres: List<String>? = null,
-    @JsonProperty("description") val description: String? = null,
-    @JsonProperty("coverImage") val coverImage: AniListCoverImage? = null,
-    @JsonProperty("bannerImage") val bannerImage: String? = null,
-) {
-    val isMovie get() = format.equals("MOVIE", ignoreCase = true)
-    val displayTitle: String
-        get() = title?.english?.takeIf { it.isNotBlank() }
-            ?: title?.romaji?.takeIf { it.isNotBlank() }
-            ?: title?.native?.takeIf { it.isNotBlank() }
-            ?: ""
-    val year get() = seasonYear ?: startDate?.year
-}
-
 data class GeneralSeason(
     @JsonProperty("season_number") val seasonNumber: Int? = null,
     @JsonProperty("episode_count") val episodeCount: Int? = null,
@@ -300,101 +225,21 @@ class CatalogoGeneralProvider(
     companion object {
         private const val HELP_CARD_ID = -1
         private const val HELP_DATA_TOKEN = "__catalogo_general_help__"
-        private const val SOURCE_ANILIST = "anilist"
-        private const val ANILIST_API_URL = "https://graphql.anilist.co"
-
-        private val ANILIST_DISCOVER_QUERY = """
-            query (
-                ${'$'}page: Int,
-                ${'$'}perPage: Int,
-                ${'$'}sort: [MediaSort],
-                ${'$'}formatIn: [MediaFormat],
-                ${'$'}statusIn: [MediaStatus],
-                ${'$'}genreIn: [String],
-                ${'$'}genreNotIn: [String],
-                ${'$'}tagIn: [String],
-                ${'$'}search: String,
-                ${'$'}startDateGreater: FuzzyDateInt,
-                ${'$'}startDateLesser: FuzzyDateInt,
-                ${'$'}averageScoreGreater: Int,
-                ${'$'}popularityGreater: Int,
-                ${'$'}countryOfOrigin: CountryCode
-            ) {
-                Page(page: ${'$'}page, perPage: ${'$'}perPage) {
-                    pageInfo { hasNextPage }
-                    media(
-                        type: ANIME,
-                        isAdult: false,
-                        sort: ${'$'}sort,
-                        format_in: ${'$'}formatIn,
-                        status_in: ${'$'}statusIn,
-                        genre_in: ${'$'}genreIn,
-                        genre_not_in: ${'$'}genreNotIn,
-                        tag_in: ${'$'}tagIn,
-                        search: ${'$'}search,
-                        startDate_greater: ${'$'}startDateGreater,
-                        startDate_lesser: ${'$'}startDateLesser,
-                        averageScore_greater: ${'$'}averageScoreGreater,
-                        popularity_greater: ${'$'}popularityGreater,
-                        countryOfOrigin: ${'$'}countryOfOrigin
-                    ) {
-                        id
-                        title { romaji english native }
-                        format
-                        status
-                        seasonYear
-                        startDate { year }
-                        averageScore
-                        coverImage { large extraLarge }
-                        bannerImage
-                    }
-                }
-            }
-        """.trimIndent()
-
-        private val ANILIST_DETAIL_QUERY = """
-            query (${'$'}id: Int) {
-                Media(id: ${'$'}id, type: ANIME) {
-                    id
-                    title { romaji english native }
-                    synonyms
-                    format
-                    status
-                    episodes
-                    nextAiringEpisode { episode }
-                    seasonYear
-                    startDate { year }
-                    duration
-                    averageScore
-                    genres
-                    description(asHtml: false)
-                    coverImage { large extraLarge }
-                    bannerImage
-                }
-            }
-        """.trimIndent()
 
         val SEARCH_HELP_TEXT = """
             Empieza con / en el buscador y combina los filtros en cualquier orden. Sin tipo, busca solo películas.
 
-            • Tipos (TMDB): peli, serie (combinables: /peli serie terror)
-            • Anime (solo AniList): /anime mezcla series y películas; /serie anime solo series; /peli anime solo películas
-            • Etiquetas anime: shonen, seinen, isekai, mecha y título directo (/anime solo leveling)
+            • Tipos: peli, serie (combinables: /peli serie terror)
             • Orden: popularidad por defecto; agrega top para mejor nota
-            • Años: 2024, 2015-2020, 80s, 90s, 2000s
-            • Actores (TMDB): escribe el nombre junto a los filtros (/keanu reeves accion)
+            • Años: 2024, 2015-2020, 2000s, 2010s
+            • Actores: escribe el nombre junto a los filtros (/keanu reeves accion)
             • Géneros: accion, aventura, animacion, comedia, crimen, documental, drama, familia, infantil, fantasia, historia, terror, musica, misterio, romance, scifi, thriller, guerra, western, reality, telenovela
 
             Ejemplos:
             /accion scifi
             /terror 2024
-            /comedia 90s top
+            /comedia 2010s top
             /peli serie crimen
-            /serie anime accion
-            /peli anime fantasia
-            /shonen 2024
-            /seinen top
-            /anime jujutsu kaisen
             /leonardo dicaprio drama 2010-2020
         """.trimIndent()
     }
@@ -536,7 +381,6 @@ class CatalogoGeneralProvider(
     private fun buildAltTitles(
         details: TmdbGeneralDetails,
         primaryTitle: String,
-        isAnime: Boolean,
     ): List<String> {
         val seen = HashSet<String>()
         seen.add(comparableName(primaryTitle).lowercase(Locale.US))
@@ -550,16 +394,8 @@ class CatalogoGeneralProvider(
             out.add(clean)
         }
 
-        val isJapanese = details.originalLanguage.equals("ja", ignoreCase = true)
         val altList = details.alternativeTitles?.results.orEmpty() +
             details.alternativeTitles?.titles.orEmpty()
-
-        if (isAnime && isJapanese) {
-            altList.filter { it.type.orEmpty().contains("romaji", ignoreCase = true) }
-                .forEach { addIfUseful(it.title) }
-            altList.filter { it.country.equals("JP", ignoreCase = true) }
-                .forEach { addIfUseful(it.title) }
-        }
 
         addIfUseful(details.originalTitle)
         addIfUseful(details.originalName)
@@ -571,34 +407,10 @@ class CatalogoGeneralProvider(
             addIfUseful(t.data?.title ?: t.data?.name)
         }
 
-        if (!isAnime) {
-            altList.filter { it.country.equals("US", ignoreCase = true) }
-                .forEach { addIfUseful(it.title) }
-        }
+        altList.filter { it.country.equals("US", ignoreCase = true) }
+            .forEach { addIfUseful(it.title) }
 
-        return out.take(if (isAnime) 3 else 2)
-    }
-
-    private fun buildAniListAltTitles(
-        media: AniListMedia,
-        primaryTitle: String,
-    ): List<String> {
-        val seen = HashSet<String>()
-        seen.add(comparableName(primaryTitle).lowercase(Locale.US))
-        val out = mutableListOf<String>()
-
-        fun addIfUseful(candidate: String?) {
-            val clean = candidate?.trim()?.takeIf { it.length >= 2 } ?: return
-            if (!isLatinSearchable(clean)) return
-            val comp = comparableName(clean).lowercase(Locale.US)
-            if (comp.isBlank() || !seen.add(comp)) return
-            out.add(clean)
-        }
-
-        addIfUseful(media.title?.romaji)
-        addIfUseful(media.title?.english)
-        media.synonyms.orEmpty().forEach { addIfUseful(it) }
-        return out.take(4)
+        return out.take(2)
     }
 
     private val validApis: List<MainAPI>
@@ -612,14 +424,10 @@ class CatalogoGeneralProvider(
         }
 
     private val providerSearchTimeoutMs = 3_500L
-    private val animeSearchTimeoutMs = 6_000L
-    private val animeLoadTimeoutMs = 7_000L
     private val findMatchesDeadlineMs = 4_500L
     private val fallbackLoadLinksTimeoutMs = 6_000L
-    private val animeFindMatchesDeadlineMs = 9_000L
     private val maxMatchesForFallback = 8
     private val maxLoadsForFallback = 10
-    private val maxGeneralLoadsForAnime = 4
     private val maxCandidatesPerProvider = 2
 
     private val okRuSearchTimeoutMs = 3_500L
@@ -791,27 +599,18 @@ class CatalogoGeneralProvider(
         val providerName: String,
         val loaded: LoadResponse,
         val seasonSpecific: Boolean = false,
-        val fromAnimeProvider: Boolean = false,
         val languageRank: Int = 1,
         val hasHdTag: Boolean = false,
         val hasTrailingTsExt: Boolean = false,
     )
 
-    private fun isAnimeCandidate(item: SearchResponse): Boolean {
-        return item is AnimeSearchResponse ||
-            item.type == TvType.Anime ||
-            item.type == TvType.AnimeMovie ||
-            item.type == TvType.OVA
-    }
-
     private fun SearchResponse.typeOk(isTv: Boolean): Boolean {
         val t = this.type
+        if (t in animeTvTypes) return false
         return if (isTv) {
-            t?.let { it != TvType.Movie && it != TvType.AnimeMovie }
-                ?: (this is TvSeriesSearchResponse || this is AnimeSearchResponse)
+            t?.let { it != TvType.Movie } ?: (this is TvSeriesSearchResponse)
         } else {
-            t?.let { it == TvType.Movie || it == TvType.AnimeMovie }
-                ?: (this is MovieSearchResponse)
+            t?.let { it == TvType.Movie } ?: (this is MovieSearchResponse)
         }
     }
 
@@ -828,23 +627,12 @@ class CatalogoGeneralProvider(
         val api: MainAPI,
         val searchResponse: SearchResponse,
         val seasonSpecific: Boolean = false,
-        val fromAnimeProvider: Boolean = false,
         val languageRank: Int = 1,
     )
-
-    private fun stripSeasonMarker(name: String): String {
-        val stripped = Regex(
-            """(?:[\s:–-]+)?(?:\b(?:season|temporada)\s*\d+\b|\b\d+(?:st|nd|rd|th)\s+season\b|\bs\d+\b|\b(?:ii|iii|iv|v|vi)\b).*$""",
-            RegexOption.IGNORE_CASE,
-        ).replace(name, "").trim()
-        return stripped.trimEnd(':', '-', '–', ' ')
-    }
 
     private fun searchQueriesFor(
         title: String,
         altTitles: List<String>,
-        isAnime: Boolean,
-        isAnimeApi: Boolean,
     ): List<String> {
         val out = LinkedHashSet<String>()
         val seenComp = HashSet<String>()
@@ -855,35 +643,6 @@ class CatalogoGeneralProvider(
             val comp = comparableName(clean).lowercase(Locale.US)
             if (comp.isBlank() || !seenComp.add(comp)) return
             out.add(clean)
-        }
-
-        fun addFallbackBases(raw: String) {
-            val clean = raw.trim()
-            val noSeason = stripSeasonMarker(clean)
-            if (noSeason.length >= 4 && !noSeason.equals(clean, ignoreCase = true)) {
-                addQuery(noSeason)
-            }
-            val colonIdx = clean.indexOf(':')
-            if (colonIdx > 0) {
-                val before = clean.substring(0, colonIdx).trim()
-                if (before.length >= 4) addQuery(before)
-            }
-        }
-
-        if (isAnime && isAnimeApi) {
-            addQuery(title)
-            altTitles.forEach { addQuery(it) }
-            addFallbackBases(title)
-            altTitles.forEach { addFallbackBases(it) }
-            return out.take(6)
-        }
-
-        if (isAnime) {
-            addQuery(title)
-            altTitles.firstOrNull()?.let { addQuery(it) }
-            addFallbackBases(title)
-            altTitles.firstOrNull()?.let { addFallbackBases(it) }
-            return out.take(4)
         }
 
         addQuery(title)
@@ -980,15 +739,12 @@ class CatalogoGeneralProvider(
         matchName: String,
         searchYear: Int?,
         isTv: Boolean,
-        isAnime: Boolean,
         season: Int?,
         exactEntry: Boolean = false,
     ): List<CandidateMatch> {
-        val isAnimeApi = api.isAnimeOnlyProvider()
-        val timeoutMs = if (isAnime || isAnimeApi) animeSearchTimeoutMs else providerSearchTimeoutMs
         return try {
-            withTimeout(timeoutMs) {
-                val queries = searchQueriesFor(title, altTitles, isAnime, isAnimeApi)
+            withTimeout(providerSearchTimeoutMs) {
+                val queries = searchQueriesFor(title, altTitles)
                 val fullMatchNames = (listOf(title) + altTitles)
                     .map { filterName(it) }
                     .filter { it.isNotBlank() }
@@ -997,34 +753,17 @@ class CatalogoGeneralProvider(
                     .filter { it.isNotBlank() }
                     .toSet()
                 val hasColon = title.contains(':') || altTitles.any { it.contains(':') }
-                val baseTokens = queries
-                    .firstOrNull { it.length < title.length && title.startsWith(it, ignoreCase = true) }
-                    ?.let { normalizedTokens(it) }
-                    ?: normalizedTokens(title)
 
                 for (query in queries) {
                     val searchResult = api.search(query, 1) ?: continue
                     val candidates = searchResult.items.filter { it.typeOk(isTv) }
                     if (candidates.isEmpty()) continue
 
-                    val animeCandidates = if (isAnime) candidates.filter { isAnimeCandidate(it) } else emptyList()
-                    val pool = if (animeCandidates.isNotEmpty()) animeCandidates else candidates
-                    val queryTokens = normalizedTokens(query)
-
-                    val matched = pool.filter { item ->
+                    val matched = candidates.filter { item ->
                         val rawComp = comparableName(item.name)
                         if (allMatchNames.any { rawComp.equals(it, ignoreCase = true) }) return@filter true
                         val cleaned = comparableName(stripVariantSuffixes(item.name))
-                        if (allMatchNames.any { cleaned.equals(it, ignoreCase = true) }) return@filter true
-                        val allowPrefix = isAnime && (isAnimeCandidate(item) || isAnimeApi || (isTv && hasColon))
-                        if (!allowPrefix) return@filter false
-                        val itemTokens = normalizedTokens(stripVariantSuffixes(item.name))
-                        val refTokens = when {
-                            queryTokens.size >= 2 || (queryTokens.size == 1 && queryTokens[0].length >= 6) -> queryTokens
-                            baseTokens.size >= 2 || (baseTokens.size == 1 && baseTokens[0].length >= 6) -> baseTokens
-                            else -> return@filter false
-                        }
-                        itemTokens.size >= refTokens.size && itemTokens.take(refTokens.size) == refTokens
+                        allMatchNames.any { cleaned.equals(it, ignoreCase = true) }
                     }.distinctBy { it.url }
 
                     if (matched.isNotEmpty()) {
@@ -1044,14 +783,13 @@ class CatalogoGeneralProvider(
                             val picked = selectDiverseVariants(
                                 ranked = ranked,
                                 maxCount = maxCandidatesPerProvider,
-                                preferDubAndAlt = isAnime || isAnimeApi,
+                                preferDubAndAlt = false,
                             )
                             return@withTimeout picked.map { (item, isSeasonMatch) ->
                                 CandidateMatch(
                                     api = api,
                                     searchResponse = item,
                                     seasonSpecific = isSeasonMatch,
-                                    fromAnimeProvider = isAnimeApi,
                                     languageRank = languageRank(item.name),
                                 )
                             }
@@ -1112,7 +850,7 @@ class CatalogoGeneralProvider(
                         val picked = selectDiverseVariants(
                             ranked = ranked,
                             maxCount = maxCandidatesPerProvider,
-                            preferDubAndAlt = isAnime || isAnimeApi,
+                            preferDubAndAlt = false,
                         )
 
                         if (picked.isNotEmpty()) {
@@ -1121,7 +859,6 @@ class CatalogoGeneralProvider(
                                     api = api,
                                     searchResponse = item,
                                     seasonSpecific = isSeasonMatch,
-                                    fromAnimeProvider = isAnimeApi,
                                     languageRank = languageRank(item.name),
                                 )
                             }
@@ -1140,16 +877,14 @@ class CatalogoGeneralProvider(
         }
     }
 
-    private suspend fun loadMatch(candidate: CandidateMatch, isAnime: Boolean): SearchMatch? {
-        val timeoutMs = if (isAnime || candidate.fromAnimeProvider) animeLoadTimeoutMs else providerSearchTimeoutMs
+    private suspend fun loadMatch(candidate: CandidateMatch): SearchMatch? {
         return try {
-            withTimeout(timeoutMs) {
+            withTimeout(providerSearchTimeoutMs) {
                 val loaded = candidate.api.load(candidate.searchResponse.url) ?: return@withTimeout null
                 SearchMatch(
                     providerName = candidate.api.name,
                     loaded = loaded,
                     seasonSpecific = candidate.seasonSpecific,
-                    fromAnimeProvider = candidate.fromAnimeProvider,
                     languageRank = candidate.languageRank,
                 )
             }
@@ -1746,7 +1481,6 @@ class CatalogoGeneralProvider(
                 providerName = okApi.name,
                 loaded = loaded,
                 seasonSpecific = false,
-                fromAnimeProvider = false,
                 languageRank = if (requireLanguageTag || candidate.hasLatino) 3 else 2,
                 hasHdTag = candidate.hasHdTag,
                 hasTrailingTsExt = candidate.hasTrailingTsExt,
@@ -1939,9 +1673,6 @@ class CatalogoGeneralProvider(
         if (seasonSpecific) return false
         return when (val resp = loaded) {
             is TvSeriesLoadResponse -> episodeListCoversRequest(resp.episodes, season, episode, absolute)
-            is AnimeLoadResponse -> extractAnimeEpisodes(resp).any {
-                episodeListCoversRequest(it, season, episode, absolute)
-            }
             else -> false
         }
     }
@@ -1952,14 +1683,13 @@ class CatalogoGeneralProvider(
         matchName: String,
         searchYear: Int?,
         isTv: Boolean,
-        isAnime: Boolean,
         season: Int? = null,
         episode: Int? = null,
         absolute: Int? = null,
         exactEntry: Boolean = false,
     ): List<SearchMatch> {
-        val seasonKey = "$isTv|$isAnime|$exactEntry|$matchName|$searchYear|$season|${filter.signature()}"
-        val baseKey = "$isTv|$isAnime|$matchName|$searchYear|all|${filter.signature()}"
+        val seasonKey = "$isTv|$exactEntry|$matchName|$searchYear|$season|${filter.signature()}"
+        val baseKey = "$isTv|$matchName|$searchYear|all|${filter.signature()}"
         val now = System.currentTimeMillis()
         searchCache[seasonKey]?.let { if (now - it.timestamp < it.ttlMs) return it.matches }
         if (isTv && season != null && !exactEntry) {
@@ -1972,23 +1702,15 @@ class CatalogoGeneralProvider(
             }
         }
 
-        val nonOkApis = validApis.filterNot { it.isOkRuProvider() }
-        val targetApis = if (isAnime) {
-            nonOkApis.sortedByDescending { it.isAnimeOnlyProvider() }
-        } else {
-            nonOkApis.filterNot { it.isAnimeOnlyProvider() }
-        }
+        val targetApis = validApis
+            .filterNot { it.isOkRuProvider() || it.isAnimeOnlyProvider() }
         if (targetApis.isEmpty()) return emptyList()
 
-        val hasAnimeProviders = isAnime && targetApis.any { it.isAnimeOnlyProvider() }
         val collected = Collections.synchronizedList(mutableListOf<SearchMatch>())
         val loads = AtomicInteger(0)
-        val generalLoads = AtomicInteger(0)
-        val deadlineMs = if (isAnime) animeFindMatchesDeadlineMs else findMatchesDeadlineMs
 
-        val completed = withTimeoutOrNull(deadlineMs) {
+        val completed = withTimeoutOrNull(findMatchesDeadlineMs) {
             targetApis.amap { api ->
-                val isAnimeApi = api.isAnimeOnlyProvider()
                 val candidates = searchMatches(
                     api = api,
                     title = title,
@@ -1996,16 +1718,12 @@ class CatalogoGeneralProvider(
                     matchName = matchName,
                     searchYear = searchYear,
                     isTv = isTv,
-                    isAnime = isAnime,
                     season = season,
                     exactEntry = exactEntry,
                 )
                 candidates.amap { candidate ->
-                    if (hasAnimeProviders && !isAnimeApi) {
-                        if (generalLoads.incrementAndGet() > maxGeneralLoadsForAnime) return@amap
-                    }
                     if (loads.incrementAndGet() > maxLoadsForFallback) return@amap
-                    val loaded = loadMatch(candidate, isAnime)
+                    val loaded = loadMatch(candidate)
                     if (loaded != null) {
                         collected.add(loaded)
                     }
@@ -2015,15 +1733,9 @@ class CatalogoGeneralProvider(
         } ?: false
 
         val snapshot = synchronized(collected) { collected.toList() }
-        val ordered = if (isAnime) {
-            snapshot.sortedWith(
-                compareByDescending<SearchMatch> { it.fromAnimeProvider }
-                    .thenByDescending { it.languageRank }
-            )
-        } else {
-            snapshot.sortedByDescending { it.languageRank }
-        }
-        val result = ordered.take(maxMatchesForFallback)
+        val result = snapshot
+            .sortedByDescending { it.languageRank }
+            .take(maxMatchesForFallback)
 
         if (completed || result.isNotEmpty()) {
             val ttl = if (completed) searchCacheMs else partialSearchCacheMs
@@ -2150,151 +1862,6 @@ class CatalogoGeneralProvider(
         return results
     }
 
-    private suspend fun aniListPost(
-        cacheKey: String,
-        query: String,
-        variables: Map<String, Any?>,
-        cacheOnDisk: Boolean,
-    ): String? {
-        val fullKey = "anilist|$cacheKey"
-        val now = System.currentTimeMillis()
-        tmdbCache[fullKey]?.let { if (now - it.timestamp < tmdbCacheMs) return it.body }
-        readCacheFile(fullKey, tmdbDiskCacheMs)?.let { body ->
-            putTmdbRamCache(fullKey, body, now)
-            return body
-        }
-
-        val cleanVars = variables.filterValues { it != null }
-        val payload = mapOf(
-            "query" to query,
-            "variables" to cleanVars,
-        ).toJson()
-
-        val response = app.post(
-            url = ANILIST_API_URL,
-            headers = mapOf(
-                "Content-Type" to "application/json",
-                "Accept" to "application/json",
-            ),
-            json = payload,
-        )
-        if (response.code !in 200..299) return null
-        val body = response.text
-        if (!body.contains("\"data\"")) return null
-        if (!body.contains("\"errors\"")) {
-            putTmdbRamCache(fullKey, body, now)
-            if (cacheOnDisk) writeCacheFile(fullKey, body)
-        }
-        return body
-    }
-
-    private suspend fun aniListDiscover(
-        page: Int,
-        perPage: Int,
-        variables: Map<String, Any?>,
-        cacheOnDisk: Boolean = page == 1,
-    ): List<AniListMedia> {
-        val fullVars = LinkedHashMap<String, Any?>()
-        fullVars["page"] = page
-        fullVars["perPage"] = perPage
-        variables.forEach { (k, v) -> if (v != null) fullVars[k] = v }
-        val cacheKey = "discover|${fullVars.toSortedMap()}"
-        val body = aniListPost(cacheKey, ANILIST_DISCOVER_QUERY, fullVars, cacheOnDisk) ?: return emptyList()
-        return parseJson<AniListPageEnvelope>(body).data?.page?.media.orEmpty()
-    }
-
-    private suspend fun aniListSearchByTitle(
-        query: String,
-        page: Int,
-        perPage: Int = 20,
-    ): List<AniListMedia> {
-        return aniListDiscover(
-            page = page,
-            perPage = perPage,
-            variables = mapOf(
-                "sort" to listOf("SEARCH_MATCH", "POPULARITY_DESC"),
-                "formatIn" to listOf("TV", "ONA", "MOVIE"),
-                "statusIn" to listOf("FINISHED", "RELEASING"),
-                "genreNotIn" to listOf("Hentai"),
-                "search" to query,
-            ),
-            cacheOnDisk = false,
-        )
-    }
-
-    private suspend fun aniListDiscoverDaily(
-        page: Int,
-        rowKey: String,
-        variables: Map<String, Any?>,
-        maxCycles: Int = 5,
-        perPage: Int = 16,
-    ): List<AniListMedia> {
-        val targetPage = rotatedPage(page, rowKey, maxCycles)
-        val results = aniListDiscover(targetPage, perPage, variables, cacheOnDisk = page == 1)
-        if (results.isEmpty() && targetPage != page) {
-            return aniListDiscover(page, perPage, variables, cacheOnDisk = page == 1)
-        }
-        return results
-    }
-
-    private suspend fun aniListMediaDetails(id: Int): AniListMedia? {
-        val body = aniListPost(
-            cacheKey = "media|$id",
-            query = ANILIST_DETAIL_QUERY,
-            variables = mapOf("id" to id),
-            cacheOnDisk = true,
-        ) ?: return null
-        return parseJson<AniListMediaEnvelope>(body).data?.media
-    }
-
-    private fun cleanAniListDescription(raw: String?): String? {
-        if (raw.isNullOrBlank()) return null
-        return raw
-            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("""<[^>]+>"""), "")
-            .replace(Regex("""\n{3,}"""), "\n\n")
-            .trim()
-            .takeIf { it.isNotBlank() }
-    }
-
-    private fun AniListMedia.toGeneralSearchResponse(
-        preferLandscape: Boolean = false,
-    ): SearchResponse? {
-        val display = displayTitle
-        if (display.isBlank()) return null
-        val id = this.id ?: return null
-
-        val isTv = !isMovie
-        val data = CatalogoGeneralData(
-            id = id,
-            isTv = isTv,
-            title = display,
-            year = year,
-            source = SOURCE_ANILIST,
-        ).toJson()
-
-        val poster = if (preferLandscape) {
-            bannerImage ?: coverImage?.extraLarge ?: coverImage?.large
-        } else {
-            coverImage?.large ?: coverImage?.extraLarge
-        }
-        val score = Score.from10(averageScore?.div(10.0))
-
-        return if (isTv) {
-            newTvSeriesSearchResponse(display, data, TvType.TvSeries, fix = false) {
-                this.posterUrl = poster
-                this.year = this@toGeneralSearchResponse.year
-                this.score = score
-            }
-        } else {
-            newMovieSearchResponse(display, data, TvType.Movie, fix = false) {
-                this.posterUrl = poster
-                this.year = this@toGeneralSearchResponse.year
-                this.score = score
-            }
-        }
-    }
-
     private data class SpecialTheme(
         val title: String,
         val params: Map<String, String>,
@@ -2312,9 +1879,10 @@ class CatalogoGeneralProvider(
                 params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
                     "with_keywords" to "207317",
+                    "primary_release_date.gte" to "2000-01-01",
                     "primary_release_date.lte" to daysAgoIso(21),
-                    "vote_average.gte" to if (preferPopular) "5.8" else "6.5",
-                    "vote_count.gte" to if (preferPopular) "60" else "250",
+                    "vote_average.gte" to if (preferPopular) "6.0" else "6.6",
+                    "vote_count.gte" to if (preferPopular) "200" else "450",
                 ),
                 maxCycles = 3,
             )
@@ -2328,9 +1896,10 @@ class CatalogoGeneralProvider(
                     "with_genres" to "27|53",
                     "with_keywords" to "3335|12339",
                     "without_genres" to "10751,99",
+                    "primary_release_date.gte" to "2000-01-01",
                     "primary_release_date.lte" to daysAgoIso(45),
-                    "vote_average.gte" to "5.8",
-                    "vote_count.gte" to "100",
+                    "vote_average.gte" to "6.0",
+                    "vote_count.gte" to "250",
                 ),
                 maxCycles = 3,
             )
@@ -2343,9 +1912,10 @@ class CatalogoGeneralProvider(
                     "sort_by" to sortBy,
                     "with_keywords" to "12190|310",
                     "without_genres" to "10751,99",
+                    "primary_release_date.gte" to "2000-01-01",
                     "primary_release_date.lte" to daysAgoIso(45),
-                    "vote_average.gte" to "6.2",
-                    "vote_count.gte" to "120",
+                    "vote_average.gte" to "6.3",
+                    "vote_count.gte" to "300",
                 ),
             )
             Calendar.TUESDAY -> SpecialTheme(
@@ -2354,9 +1924,10 @@ class CatalogoGeneralProvider(
                     "sort_by" to sortBy,
                     "with_keywords" to "9748",
                     "without_genres" to "10751,99,35",
+                    "primary_release_date.gte" to "2000-01-01",
                     "primary_release_date.lte" to daysAgoIso(45),
-                    "vote_average.gte" to "6.4",
-                    "vote_count.gte" to "180",
+                    "vote_average.gte" to "6.5",
+                    "vote_count.gte" to "350",
                 ),
             )
             Calendar.WEDNESDAY -> SpecialTheme(
@@ -2365,9 +1936,10 @@ class CatalogoGeneralProvider(
                     "sort_by" to sortBy,
                     "with_keywords" to "4379",
                     "without_genres" to "10751,99",
+                    "primary_release_date.gte" to "2000-01-01",
                     "primary_release_date.lte" to daysAgoIso(45),
-                    "vote_average.gte" to "6.3",
-                    "vote_count.gte" to "150",
+                    "vote_average.gte" to "6.4",
+                    "vote_count.gte" to "300",
                 ),
             )
             Calendar.THURSDAY -> SpecialTheme(
@@ -2376,9 +1948,10 @@ class CatalogoGeneralProvider(
                     "sort_by" to sortBy,
                     "with_keywords" to "10349|4458",
                     "without_genres" to "10751,99",
+                    "primary_release_date.gte" to "2000-01-01",
                     "primary_release_date.lte" to daysAgoIso(45),
-                    "vote_average.gte" to "6.2",
-                    "vote_count.gte" to "150",
+                    "vote_average.gte" to "6.3",
+                    "vote_count.gte" to "300",
                 ),
             )
             Calendar.FRIDAY -> SpecialTheme(
@@ -2387,9 +1960,10 @@ class CatalogoGeneralProvider(
                     "sort_by" to sortBy,
                     "with_keywords" to "779",
                     "without_genres" to "10751,99",
+                    "primary_release_date.gte" to "2000-01-01",
                     "primary_release_date.lte" to daysAgoIso(45),
-                    "vote_average.gte" to "6.3",
-                    "vote_count.gte" to "120",
+                    "vote_average.gte" to "6.4",
+                    "vote_count.gte" to "250",
                 ),
             )
             Calendar.SATURDAY -> SpecialTheme(
@@ -2398,22 +1972,23 @@ class CatalogoGeneralProvider(
                     "sort_by" to sortBy,
                     "with_keywords" to "10051|703",
                     "without_genres" to "10751,99",
+                    "primary_release_date.gte" to "2000-01-01",
                     "primary_release_date.lte" to daysAgoIso(45),
-                    "vote_average.gte" to "6.5",
-                    "vote_count.gte" to "200",
+                    "vote_average.gte" to "6.6",
+                    "vote_count.gte" to "350",
                 ),
             )
             else -> SpecialTheme(
-                title = "Especial: Clásicos 80s y 90s",
-                params = mapOf(
+                title = "Especial: Éxitos Imprescindibles",
+                params = mxDigitalMovieParams + mapOf(
                     "sort_by" to sortBy,
-                    "primary_release_date.gte" to "1980-01-01",
-                    "primary_release_date.lte" to "1999-12-31",
+                    "primary_release_date.gte" to "2000-01-01",
+                    "primary_release_date.lte" to daysAgoIso(95),
                     "without_genres" to "10751,16,99",
-                    "vote_average.gte" to "7.3",
-                    "vote_count.gte" to "800",
+                    "vote_average.gte" to "7.4",
+                    "vote_count.gte" to "2500",
                 ),
-                maxCycles = 5,
+                maxCycles = 3,
             )
         }
     }
@@ -2433,9 +2008,7 @@ class CatalogoGeneralProvider(
         mainPage("crimen_curado", "Mafia, Crimen y Bajo Mundo", false),
         mainPage("comedia_r_curada", "Comedia", false),
         mainPage("hechos_reales", "Basado en Hechos Reales", false),
-        mainPage("joyas_ocultas", "Joyas Ocultas", false),
         mainPage("animacion_adulta", "Animación Adulta", false),
-        mainPage("anime_seinen", "Anime: Shonen, Acción y Seinen", false),
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
@@ -2443,64 +2016,6 @@ class CatalogoGeneralProvider(
         val key = request.data
         val recentMode = isRecentMode(key)
         var rowTitle = request.name
-
-        if (key == "anime_seinen") {
-            val sort = listOf(if (recentMode) "POPULARITY_DESC" else "SCORE_DESC")
-            val cycles = if (recentMode) 4 else 5
-            val aniListRaw = bothRows(
-                {
-                    aniListDiscoverDaily(
-                        page = page,
-                        rowKey = "${key}_al_shonen_${if (recentMode) "pop" else "top"}",
-                        variables = mapOf(
-                            "sort" to sort,
-                            "formatIn" to listOf("TV", "ONA"),
-                            "statusIn" to listOf("FINISHED", "RELEASING"),
-                            "tagIn" to listOf("Shounen"),
-                            "genreIn" to listOf("Action", "Adventure", "Fantasy"),
-                            "genreNotIn" to listOf("Hentai"),
-                            "countryOfOrigin" to "JP",
-                            "averageScoreGreater" to 70,
-                            "popularityGreater" to 20_000,
-                        ),
-                        maxCycles = cycles,
-                        perPage = 16,
-                    )
-                },
-                {
-                    aniListDiscoverDaily(
-                        page = page,
-                        rowKey = "${key}_al_seinen_${if (recentMode) "pop" else "top"}",
-                        variables = mapOf(
-                            "sort" to sort,
-                            "formatIn" to listOf("TV", "ONA"),
-                            "statusIn" to listOf("FINISHED", "RELEASING"),
-                            "tagIn" to listOf("Seinen"),
-                            "genreNotIn" to listOf("Hentai", "Slice of Life"),
-                            "countryOfOrigin" to "JP",
-                            "averageScoreGreater" to 72,
-                            "popularityGreater" to 15_000,
-                        ),
-                        maxCycles = cycles,
-                        perPage = 16,
-                    )
-                },
-            )
-            if (aniListRaw.isNotEmpty()) {
-                val ordered = aniListRaw
-                    .distinctBy { it.id ?: it.displayTitle }
-                    .take(maxRowItems)
-                    .slotShuffle(key, page)
-                val results = ordered.mapNotNull { media ->
-                    if (media.isMovie && !hasAtLeastTwoWords(media.displayTitle)) return@mapNotNull null
-                    media.toGeneralSearchResponse(horizontal)
-                }
-                return newHomePageResponse(
-                    HomePageList(rowTitle, results, horizontal),
-                    hasNext = results.isNotEmpty() && aniListRaw.size >= 16,
-                )
-            }
-        }
 
         val raw = when (key) {
             "estrenos_digitales" -> tmdbDiscover(
@@ -2512,8 +2027,9 @@ class CatalogoGeneralProvider(
                     "release_date.gte" to daysAgoIso(102),
                     "release_date.lte" to daysAgoIso(12),
                     "primary_release_date.gte" to daysAgoIso(540),
-                    "without_genres" to "10751",
-                    "vote_count.gte" to "30",
+                    "without_genres" to "10751,99",
+                    "vote_average.gte" to "5.5",
+                    "vote_count.gte" to "40",
                 )
             )
 
@@ -2524,8 +2040,10 @@ class CatalogoGeneralProvider(
                         page,
                         mxDigitalMovieParams + mapOf(
                             "sort_by" to "popularity.desc",
+                            "primary_release_date.gte" to "2000-01-01",
                             "release_date.lte" to daysAgoIso(15),
-                            "vote_count.gte" to "50",
+                            "without_genres" to "99",
+                            "vote_count.gte" to "100",
                         )
                     )
                 },
@@ -2537,9 +2055,10 @@ class CatalogoGeneralProvider(
                             "sort_by" to "popularity.desc",
                             "watch_region" to "MX",
                             "with_watch_monetization_types" to "flatrate",
+                            "first_air_date.gte" to "2005-01-01",
                             "first_air_date.lte" to daysAgoIso(1),
-                            "without_genres" to "10762",
-                            "vote_count.gte" to "30",
+                            "without_genres" to "10762,99",
+                            "vote_count.gte" to "80",
                         )
                     )
                 },
@@ -2568,9 +2087,9 @@ class CatalogoGeneralProvider(
                         "primary_release_date.lte" to daysAgoIso(45),
                         "without_genres" to "10751,16,99",
                         "vote_average.gte" to "7.2",
-                        "vote_count.gte" to "500",
+                        "vote_count.gte" to "800",
                     ),
-                    maxCycles = 4,
+                    maxCycles = 3,
                 )
             } else {
                 tmdbDiscoverDaily(
@@ -2579,12 +2098,13 @@ class CatalogoGeneralProvider(
                     key,
                     mapOf(
                         "sort_by" to "vote_average.desc",
+                        "primary_release_date.gte" to "1995-01-01",
                         "primary_release_date.lte" to daysAgoIso(95),
                         "without_genres" to "10751,16,99",
                         "vote_average.gte" to "7.5",
-                        "vote_count.gte" to "1500",
+                        "vote_count.gte" to "2500",
                     ),
-                    maxCycles = 8,
+                    maxCycles = 4,
                 )
             }
 
@@ -2596,12 +2116,12 @@ class CatalogoGeneralProvider(
                     mapOf(
                         "sort_by" to "popularity.desc",
                         "with_genres" to "18|80|10765|10759",
-                        "without_genres" to "10762,10766,10751",
+                        "without_genres" to "10762,10766,10751,99",
                         "watch_region" to "MX",
                         "with_watch_providers" to "8|119|1899|350",
                         "first_air_date.gte" to daysAgoIso(1825),
                         "vote_average.gte" to "7.4",
-                        "vote_count.gte" to "200",
+                        "vote_count.gte" to "250",
                     ),
                     maxCycles = 3,
                 )
@@ -2613,13 +2133,14 @@ class CatalogoGeneralProvider(
                     mapOf(
                         "sort_by" to "vote_average.desc",
                         "with_genres" to "18|80|10765|10759",
-                        "without_genres" to "10762,10766,10751",
+                        "without_genres" to "10762,10766,10751,99",
                         "watch_region" to "MX",
                         "with_watch_providers" to "8|119|1899|350",
+                        "first_air_date.gte" to "2008-01-01",
                         "vote_average.gte" to "7.6",
-                        "vote_count.gte" to "400",
+                        "vote_count.gte" to "600",
                     ),
-                    maxCycles = 6,
+                    maxCycles = 4,
                 )
             }
 
@@ -2631,15 +2152,15 @@ class CatalogoGeneralProvider(
                     mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "with_genres" to "28",
-                        "without_genres" to "10751",
+                        "without_genres" to "10751,99",
                         "certification_country" to "US",
                         "certification" to "R",
                         "primary_release_date.gte" to daysAgoIso(2190),
                         "primary_release_date.lte" to daysAgoIso(45),
                         "vote_average.gte" to "6.2",
-                        "vote_count.gte" to "150",
+                        "vote_count.gte" to "250",
                     ),
-                    maxCycles = 4,
+                    maxCycles = 3,
                 )
             } else {
                 tmdbDiscoverDaily(
@@ -2649,15 +2170,15 @@ class CatalogoGeneralProvider(
                     mapOf(
                         "sort_by" to "vote_average.desc",
                         "with_genres" to "28",
-                        "without_genres" to "10751",
+                        "without_genres" to "10751,99",
                         "certification_country" to "US",
                         "certification" to "R",
-                        "primary_release_date.gte" to "1980-01-01",
+                        "primary_release_date.gte" to "2000-01-01",
                         "primary_release_date.lte" to daysAgoIso(2190),
-                        "vote_average.gte" to "6.5",
-                        "vote_count.gte" to "400",
+                        "vote_average.gte" to "6.6",
+                        "vote_count.gte" to "800",
                     ),
-                    maxCycles = 8,
+                    maxCycles = 4,
                 )
             }
 
@@ -2669,13 +2190,13 @@ class CatalogoGeneralProvider(
                     mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "with_genres" to "878",
-                        "without_genres" to "10751,35,10749",
+                        "without_genres" to "10751,35,10749,99",
                         "primary_release_date.gte" to daysAgoIso(2190),
                         "primary_release_date.lte" to daysAgoIso(45),
-                        "vote_average.gte" to "6.2",
-                        "vote_count.gte" to "150",
+                        "vote_average.gte" to "6.3",
+                        "vote_count.gte" to "250",
                     ),
-                    maxCycles = 4,
+                    maxCycles = 3,
                 )
             } else {
                 tmdbDiscoverDaily(
@@ -2685,13 +2206,13 @@ class CatalogoGeneralProvider(
                     mapOf(
                         "sort_by" to "vote_average.desc",
                         "with_genres" to "878",
-                        "without_genres" to "10751,35,10749",
-                        "primary_release_date.gte" to "1979-01-01",
+                        "without_genres" to "10751,35,10749,99",
+                        "primary_release_date.gte" to "2000-01-01",
                         "primary_release_date.lte" to daysAgoIso(2190),
-                        "vote_average.gte" to "6.6",
-                        "vote_count.gte" to "400",
+                        "vote_average.gte" to "6.7",
+                        "vote_count.gte" to "800",
                     ),
-                    maxCycles = 8,
+                    maxCycles = 4,
                 )
             }
 
@@ -2703,16 +2224,16 @@ class CatalogoGeneralProvider(
                     mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "with_genres" to "12|14",
-                        "without_genres" to "10751,16",
+                        "without_genres" to "10751,16,99",
                         "certification_country" to "US",
                         "certification.gte" to "PG-13",
                         "certification.lte" to "R",
                         "primary_release_date.gte" to daysAgoIso(2190),
                         "primary_release_date.lte" to daysAgoIso(45),
-                        "vote_average.gte" to "6.2",
-                        "vote_count.gte" to "150",
+                        "vote_average.gte" to "6.3",
+                        "vote_count.gte" to "250",
                     ),
-                    maxCycles = 4,
+                    maxCycles = 3,
                 )
             } else {
                 tmdbDiscoverDaily(
@@ -2722,16 +2243,16 @@ class CatalogoGeneralProvider(
                     mapOf(
                         "sort_by" to "vote_average.desc",
                         "with_genres" to "12|14",
-                        "without_genres" to "10751,16",
+                        "without_genres" to "10751,16,99",
                         "certification_country" to "US",
                         "certification.gte" to "PG-13",
                         "certification.lte" to "R",
-                        "primary_release_date.gte" to "1980-01-01",
+                        "primary_release_date.gte" to "2000-01-01",
                         "primary_release_date.lte" to daysAgoIso(2190),
-                        "vote_average.gte" to "6.5",
-                        "vote_count.gte" to "400",
+                        "vote_average.gte" to "6.6",
+                        "vote_count.gte" to "1000",
                     ),
-                    maxCycles = 8,
+                    maxCycles = 4,
                 )
             }
 
@@ -2746,8 +2267,8 @@ class CatalogoGeneralProvider(
                         "without_genres" to "10751,99,35",
                         "primary_release_date.gte" to daysAgoIso(2555),
                         "primary_release_date.lte" to daysAgoIso(45),
-                        "vote_average.gte" to "6.3",
-                        "vote_count.gte" to "120",
+                        "vote_average.gte" to "6.4",
+                        "vote_count.gte" to "200",
                     ),
                     maxCycles = 3,
                 )
@@ -2762,11 +2283,12 @@ class CatalogoGeneralProvider(
                         "without_genres" to "10751,99,35",
                         "certification_country" to "US",
                         "certification" to "R",
+                        "primary_release_date.gte" to "1995-01-01",
                         "primary_release_date.lte" to daysAgoIso(95),
-                        "vote_average.gte" to "6.5",
-                        "vote_count.gte" to "300",
+                        "vote_average.gte" to "6.7",
+                        "vote_count.gte" to "700",
                     ),
-                    maxCycles = 6,
+                    maxCycles = 4,
                 )
             }
 
@@ -2778,13 +2300,13 @@ class CatalogoGeneralProvider(
                     mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "with_genres" to "53,9648",
-                        "without_genres" to "35,10751",
+                        "without_genres" to "35,10751,99",
                         "primary_release_date.gte" to daysAgoIso(2190),
                         "primary_release_date.lte" to daysAgoIso(45),
-                        "vote_average.gte" to "6.4",
-                        "vote_count.gte" to "150",
+                        "vote_average.gte" to "6.5",
+                        "vote_count.gte" to "250",
                     ),
-                    maxCycles = 4,
+                    maxCycles = 3,
                 )
             } else {
                 tmdbDiscoverDaily(
@@ -2794,12 +2316,13 @@ class CatalogoGeneralProvider(
                     mapOf(
                         "sort_by" to "vote_average.desc",
                         "with_genres" to "53,9648",
-                        "without_genres" to "35,10751",
+                        "without_genres" to "35,10751,99",
+                        "primary_release_date.gte" to "2000-01-01",
                         "primary_release_date.lte" to daysAgoIso(95),
-                        "vote_average.gte" to "6.7",
-                        "vote_count.gte" to "400",
+                        "vote_average.gte" to "6.8",
+                        "vote_count.gte" to "900",
                     ),
-                    maxCycles = 8,
+                    maxCycles = 4,
                 )
             }
 
@@ -2811,15 +2334,15 @@ class CatalogoGeneralProvider(
                     mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "with_genres" to "27",
-                        "without_genres" to "10751",
+                        "without_genres" to "10751,99",
                         "certification_country" to "US",
                         "certification" to "R",
                         "primary_release_date.gte" to daysAgoIso(2190),
                         "primary_release_date.lte" to daysAgoIso(45),
-                        "vote_average.gte" to "6.0",
-                        "vote_count.gte" to "150",
+                        "vote_average.gte" to "6.1",
+                        "vote_count.gte" to "250",
                     ),
-                    maxCycles = 4,
+                    maxCycles = 3,
                 )
             } else {
                 tmdbDiscoverDaily(
@@ -2829,15 +2352,15 @@ class CatalogoGeneralProvider(
                     mapOf(
                         "sort_by" to "vote_average.desc",
                         "with_genres" to "27",
-                        "without_genres" to "10751",
+                        "without_genres" to "10751,99",
                         "certification_country" to "US",
                         "certification" to "R",
-                        "primary_release_date.gte" to "1975-01-01",
+                        "primary_release_date.gte" to "2000-01-01",
                         "primary_release_date.lte" to daysAgoIso(2190),
-                        "vote_average.gte" to "6.3",
-                        "vote_count.gte" to "400",
+                        "vote_average.gte" to "6.4",
+                        "vote_count.gte" to "800",
                     ),
-                    maxCycles = 8,
+                    maxCycles = 4,
                 )
             }
 
@@ -2849,13 +2372,13 @@ class CatalogoGeneralProvider(
                     mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "with_genres" to "80,18",
-                        "without_genres" to "35,10751",
+                        "without_genres" to "35,10751,99",
                         "primary_release_date.gte" to daysAgoIso(2190),
                         "primary_release_date.lte" to daysAgoIso(45),
                         "vote_average.gte" to "6.5",
-                        "vote_count.gte" to "150",
+                        "vote_count.gte" to "250",
                     ),
-                    maxCycles = 4,
+                    maxCycles = 3,
                 )
             } else {
                 tmdbDiscoverDaily(
@@ -2865,12 +2388,13 @@ class CatalogoGeneralProvider(
                     mapOf(
                         "sort_by" to "vote_average.desc",
                         "with_genres" to "80,18",
-                        "without_genres" to "35,10751",
+                        "without_genres" to "35,10751,99",
+                        "primary_release_date.gte" to "1995-01-01",
                         "primary_release_date.lte" to daysAgoIso(95),
-                        "vote_average.gte" to "6.8",
-                        "vote_count.gte" to "500",
+                        "vote_average.gte" to "6.9",
+                        "vote_count.gte" to "1000",
                     ),
-                    maxCycles = 8,
+                    maxCycles = 4,
                 )
             }
 
@@ -2882,16 +2406,16 @@ class CatalogoGeneralProvider(
                     mxDigitalMovieParams + mapOf(
                         "sort_by" to "popularity.desc",
                         "with_genres" to "35",
-                        "without_genres" to "10751,10749",
+                        "without_genres" to "10751,10749,99",
                         "certification_country" to "US",
                         "certification.gte" to "PG-13",
                         "certification.lte" to "R",
                         "primary_release_date.gte" to daysAgoIso(2190),
                         "primary_release_date.lte" to daysAgoIso(45),
-                        "vote_average.gte" to "6.0",
-                        "vote_count.gte" to "150",
+                        "vote_average.gte" to "6.1",
+                        "vote_count.gte" to "250",
                     ),
-                    maxCycles = 4,
+                    maxCycles = 3,
                 )
             } else {
                 tmdbDiscoverDaily(
@@ -2901,15 +2425,16 @@ class CatalogoGeneralProvider(
                     mapOf(
                         "sort_by" to "vote_average.desc",
                         "with_genres" to "35",
-                        "without_genres" to "10751,10749",
+                        "without_genres" to "10751,10749,99",
                         "certification_country" to "US",
                         "certification.gte" to "PG-13",
                         "certification.lte" to "R",
+                        "primary_release_date.gte" to "2000-01-01",
                         "primary_release_date.lte" to daysAgoIso(95),
-                        "vote_average.gte" to "6.2",
-                        "vote_count.gte" to "400",
+                        "vote_average.gte" to "6.4",
+                        "vote_count.gte" to "900",
                     ),
-                    maxCycles = 8,
+                    maxCycles = 4,
                 )
             }
 
@@ -2925,7 +2450,7 @@ class CatalogoGeneralProvider(
                         "primary_release_date.gte" to daysAgoIso(2555),
                         "primary_release_date.lte" to daysAgoIso(45),
                         "vote_average.gte" to "6.5",
-                        "vote_count.gte" to "100",
+                        "vote_count.gte" to "200",
                     ),
                     maxCycles = 3,
                 )
@@ -2938,47 +2463,12 @@ class CatalogoGeneralProvider(
                         "sort_by" to "vote_average.desc",
                         "with_keywords" to "9672",
                         "without_genres" to "10751,16,99",
+                        "primary_release_date.gte" to "2000-01-01",
                         "primary_release_date.lte" to daysAgoIso(95),
                         "vote_average.gte" to "6.8",
-                        "vote_count.gte" to "300",
-                    ),
-                    maxCycles = 6,
-                )
-            }
-
-            "joyas_ocultas" -> if (recentMode) {
-                tmdbDiscoverDaily(
-                    "/discover/movie",
-                    page,
-                    "${key}_recent",
-                    mxDigitalMovieParams + mapOf(
-                        "sort_by" to "popularity.desc",
-                        "with_original_language" to "en",
-                        "without_genres" to "10751,16,99,10402,10770",
-                        "primary_release_date.gte" to daysAgoIso(2920),
-                        "primary_release_date.lte" to daysAgoIso(45),
-                        "vote_average.gte" to "7.0",
-                        "vote_count.gte" to "150",
-                        "vote_count.lte" to "1200",
+                        "vote_count.gte" to "700",
                     ),
                     maxCycles = 4,
-                )
-            } else {
-                tmdbDiscoverDaily(
-                    "/discover/movie",
-                    page,
-                    "${key}_cult",
-                    mapOf(
-                        "sort_by" to "vote_average.desc",
-                        "with_original_language" to "en",
-                        "without_genres" to "10751,16,99,10402,10770",
-                        "primary_release_date.gte" to "1985-01-01",
-                        "primary_release_date.lte" to daysAgoIso(2920),
-                        "vote_average.gte" to "7.1",
-                        "vote_count.gte" to "180",
-                        "vote_count.lte" to "1400",
-                    ),
-                    maxCycles = 6,
                 )
             }
 
@@ -2992,13 +2482,14 @@ class CatalogoGeneralProvider(
                             "sort_by" to if (recentMode) "popularity.desc" else "vote_average.desc",
                             "with_genres" to "16",
                             "with_original_language" to "en",
-                            "without_genres" to "10751",
+                            "without_genres" to "10751,99",
                             "certification_country" to "US",
                             "certification" to "R",
+                            "primary_release_date.gte" to "2000-01-01",
                             "primary_release_date.lte" to daysAgoIso(95),
-                            "vote_count.gte" to if (recentMode) "50" else "150",
+                            "vote_count.gte" to if (recentMode) "150" else "350",
                         ),
-                        maxCycles = if (recentMode) 3 else 5,
+                        maxCycles = if (recentMode) 2 else 3,
                     )
                 },
                 {
@@ -3010,49 +2501,11 @@ class CatalogoGeneralProvider(
                             "sort_by" to if (recentMode) "popularity.desc" else "vote_average.desc",
                             "with_genres" to "16",
                             "with_original_language" to "en",
-                            "without_genres" to "10762,10751",
-                            "vote_count.gte" to if (recentMode) "50" else "150",
+                            "without_genres" to "10762,10751,99",
+                            "first_air_date.gte" to "2005-01-01",
+                            "vote_count.gte" to if (recentMode) "150" else "300",
                         ),
-                        maxCycles = if (recentMode) 3 else 5,
-                    )
-                },
-            )
-
-            "anime_seinen" -> bothRows(
-                {
-                    tmdbDiscoverDaily(
-                        "/discover/tv",
-                        page,
-                        "${key}_shonen_${if (recentMode) "pop" else "top"}",
-                        mapOf(
-                            "sort_by" to if (recentMode) "popularity.desc" else "vote_average.desc",
-                            "with_genres" to "16,10759",
-                            "with_original_language" to "ja",
-                            "without_genres" to "10762",
-                            "watch_region" to "MX",
-                            "with_watch_providers" to "8|283|119|337",
-                            "vote_average.gte" to "7.2",
-                            "vote_count.gte" to "200",
-                        ),
-                        maxCycles = if (recentMode) 3 else 5,
-                    )
-                },
-                {
-                    tmdbDiscoverDaily(
-                        "/discover/tv",
-                        page,
-                        "${key}_seinen_${if (recentMode) "pop" else "top"}",
-                        mapOf(
-                            "sort_by" to if (recentMode) "popularity.desc" else "vote_average.desc",
-                            "with_genres" to "16",
-                            "with_original_language" to "ja",
-                            "without_genres" to "10762,35,10751",
-                            "watch_region" to "MX",
-                            "with_watch_providers" to "8|283|119|337",
-                            "vote_average.gte" to "7.4",
-                            "vote_count.gte" to "200",
-                        ),
-                        maxCycles = if (recentMode) 3 else 5,
+                        maxCycles = if (recentMode) 2 else 3,
                     )
                 },
             )
@@ -3062,7 +2515,7 @@ class CatalogoGeneralProvider(
 
         val shouldShuffle = key != "estrenos_digitales" && key != "tendencias"
         val filteredRaw = raw.filter { item ->
-            item.isTv || hasAtLeastTwoWords(item.displayTitle)
+            !item.isAnime && (item.isTv || hasAtLeastTwoWords(item.displayTitle))
         }
         val ordered = rowResults(filteredRaw).let { if (shouldShuffle) it.slotShuffle(key, page) else it }
         val results = ordered.mapNotNull { it.toGeneralSearchResponse(horizontal) }
@@ -3076,27 +2529,25 @@ class CatalogoGeneralProvider(
     private enum class SearchGenre(
         val movieId: Int?,
         val tvIds: List<Int>,
-        val aniListGenre: String? = null,
-        val aniListTag: String? = null,
     ) {
-        ACTION(28, listOf(10759), aniListGenre = "Action"),
-        ADVENTURE(12, listOf(10759), aniListGenre = "Adventure"),
+        ACTION(28, listOf(10759)),
+        ADVENTURE(12, listOf(10759)),
         ANIMATION(16, listOf(16)),
-        COMEDY(35, listOf(35), aniListGenre = "Comedy"),
-        CRIME(80, listOf(80), aniListTag = "Crime"),
+        COMEDY(35, listOf(35)),
+        CRIME(80, listOf(80)),
         DOCUMENTARY(99, listOf(99)),
-        DRAMA(18, listOf(18), aniListGenre = "Drama"),
+        DRAMA(18, listOf(18)),
         FAMILY(10751, listOf(10751)),
-        KIDS(10751, listOf(10762), aniListTag = "Kids"),
-        FANTASY(14, listOf(10765), aniListGenre = "Fantasy"),
-        HISTORY(36, listOf(10768), aniListTag = "Historical"),
-        HORROR(27, emptyList(), aniListGenre = "Horror"),
-        MUSIC(10402, listOf(18), aniListGenre = "Music"),
-        MYSTERY(9648, listOf(9648), aniListGenre = "Mystery"),
-        ROMANCE(10749, listOf(18), aniListGenre = "Romance"),
-        SCIFI(878, listOf(10765), aniListGenre = "Sci-Fi"),
-        THRILLER(53, listOf(9648), aniListGenre = "Thriller"),
-        WAR(10752, listOf(10768), aniListTag = "War"),
+        KIDS(10751, listOf(10762)),
+        FANTASY(14, listOf(10765)),
+        HISTORY(36, listOf(10768)),
+        HORROR(27, emptyList()),
+        MUSIC(10402, listOf(18)),
+        MYSTERY(9648, listOf(9648)),
+        ROMANCE(10749, listOf(18)),
+        SCIFI(878, listOf(10765)),
+        THRILLER(53, listOf(9648)),
+        WAR(10752, listOf(10768)),
         WESTERN(37, listOf(37)),
         REALITY(null, listOf(10764)),
         SOAP(null, listOf(10766)),
@@ -3214,17 +2665,8 @@ class CatalogoGeneralProvider(
         "telenovelas" to SearchGenre.SOAP,
     )
 
-    private val aniListTagAliases = mapOf(
-        "shonen" to "Shounen",
-        "shounen" to "Shounen",
-        "seinen" to "Seinen",
-        "isekai" to "Isekai",
-        "mecha" to "Mecha",
-    )
-
     private val movieTypeWords = setOf("peli", "pelis", "pelicula", "peliculas", "cine", "movie", "movies")
     private val tvTypeWords = setOf("serie", "series", "tv")
-    private val animeTypeWords = setOf("anime", "animes")
     private val sortTopWords = setOf("top", "mejor", "mejores")
     private val actorHintWords = setOf("actor", "actriz", "actores")
     private val helpTriggerWords = setOf("ayuda", "help", "?", "guia", "comandos")
@@ -3238,9 +2680,7 @@ class CatalogoGeneralProvider(
     private data class ParsedSearch(
         val wantMovie: Boolean,
         val wantTv: Boolean,
-        val wantAnime: Boolean,
         val genres: Set<SearchGenre>,
-        val aniListTags: Set<String>,
         val startYear: Int?,
         val endYear: Int?,
         val topMode: Boolean,
@@ -3265,7 +2705,7 @@ class CatalogoGeneralProvider(
         ) {
             this.comingSoon = true
             this.plot = SEARCH_HELP_TEXT
-            this.tags = listOf("Tipos", "Géneros", "AniList", "Años", "Top", "Actores")
+            this.tags = listOf("Tipos", "Géneros", "Años", "Top", "Actores")
         }
     }
 
@@ -3279,10 +2719,8 @@ class CatalogoGeneralProvider(
 
         var wantMovie = false
         var wantTv = false
-        var wantAnime = false
         var topMode = false
         val genres = LinkedHashSet<SearchGenre>()
-        val aniListTags = LinkedHashSet<String>()
         var startYear: Int? = null
         var endYear: Int? = null
         val leftover = mutableListOf<String>()
@@ -3298,10 +2736,8 @@ class CatalogoGeneralProvider(
             when {
                 token in movieTypeWords -> wantMovie = true
                 token in tvTypeWords -> wantTv = true
-                token in animeTypeWords -> wantAnime = true
                 token in sortTopWords -> topMode = true
                 token in actorHintWords -> Unit
-                aniListTagAliases.containsKey(token) -> aniListTags.add(aniListTagAliases.getValue(token))
                 searchGenreAliases.containsKey(token) -> genres.add(searchGenreAliases.getValue(token))
                 else -> {
                     val rangeMatch = yearRangeRegex.matchEntire(token)
@@ -3345,9 +2781,7 @@ class CatalogoGeneralProvider(
 
         val actorQuery = leftover.joinToString(" ").takeIf { it.length >= 2 }
 
-        if (aniListTags.isNotEmpty()) {
-            wantAnime = true
-        } else if (!wantMovie && !wantTv && !wantAnime) {
+        if (!wantMovie && !wantTv) {
             if (genres.isNotEmpty() && genres.all { it.movieId == null }) {
                 wantTv = true
             } else {
@@ -3358,57 +2792,11 @@ class CatalogoGeneralProvider(
         return ParsedSearch(
             wantMovie = wantMovie,
             wantTv = wantTv,
-            wantAnime = wantAnime,
             genres = genres,
-            aniListTags = aniListTags,
             startYear = startYear,
             endYear = endYear,
             topMode = topMode,
             actorQuery = actorQuery,
-        )
-    }
-
-    private suspend fun discoverAniListForSearch(
-        parsed: ParsedSearch,
-        page: Int,
-        titleQuery: String?,
-        formats: List<String>,
-    ): List<AniListMedia> {
-        val aniGenres = parsed.genres.mapNotNull { it.aniListGenre }.distinct()
-        val aniTags = LinkedHashSet<String>().apply {
-            addAll(parsed.aniListTags)
-            parsed.genres.mapNotNullTo(this) { it.aniListTag }
-        }.toList()
-
-        val sort = when {
-            !titleQuery.isNullOrBlank() -> listOf("SEARCH_MATCH", "POPULARITY_DESC")
-            parsed.topMode -> listOf("SCORE_DESC")
-            else -> listOf("POPULARITY_DESC")
-        }
-
-        val variables = LinkedHashMap<String, Any?>()
-        variables["sort"] = sort
-        variables["formatIn"] = formats
-        variables["statusIn"] = listOf("FINISHED", "RELEASING")
-        variables["genreNotIn"] = listOf("Hentai")
-        if (titleQuery.isNullOrBlank()) {
-            variables["countryOfOrigin"] = "JP"
-            if (parsed.topMode && aniGenres.isEmpty() && aniTags.isEmpty() && parsed.startYear == null) {
-                variables["popularityGreater"] = 15_000
-            }
-        } else {
-            variables["search"] = titleQuery
-        }
-        if (aniGenres.isNotEmpty()) variables["genreIn"] = aniGenres
-        if (aniTags.isNotEmpty()) variables["tagIn"] = aniTags
-        parsed.startYear?.let { variables["startDateGreater"] = it * 10_000 }
-        parsed.endYear?.let { variables["startDateLesser"] = (it + 1) * 10_000 }
-
-        return aniListDiscover(
-            page = page,
-            perPage = 20,
-            variables = variables,
-            cacheOnDisk = false,
         )
     }
 
@@ -3652,23 +3040,6 @@ class CatalogoGeneralProvider(
     private suspend fun executeFilteredSearch(rawBody: String, page: Int): SearchResponseList? {
         val parsed = parseFilteredSearch(rawBody) ?: return emptyList<SearchResponse>().toNewSearchResponseList()
 
-        if (parsed.wantAnime) {
-            val formats = when {
-                parsed.wantTv && !parsed.wantMovie -> listOf("TV", "ONA")
-                parsed.wantMovie && !parsed.wantTv -> listOf("MOVIE")
-                else -> listOf("TV", "ONA", "MOVIE")
-            }
-            val aniResults = safeRow {
-                discoverAniListForSearch(
-                    parsed = parsed,
-                    page = page,
-                    titleQuery = parsed.actorQuery,
-                    formats = formats,
-                ).mapNotNull { it.toGeneralSearchResponse() }
-            }
-            return aniResults.distinctBy { it.url }.toNewSearchResponseList()
-        }
-
         val personId = parsed.actorQuery?.let { query ->
             resolvePersonId(query) ?: return emptyList<SearchResponse>().toNewSearchResponseList()
         }
@@ -3680,6 +3051,7 @@ class CatalogoGeneralProvider(
                     async {
                         safeRow {
                             discoverMoviesForSearch(parsed, page, personId)
+                                .filterNot { it.isAnime }
                                 .mapNotNull { it.toGeneralSearchResponse() }
                         }
                     }
@@ -3694,7 +3066,8 @@ class CatalogoGeneralProvider(
                             } else {
                                 discoverTvForSearch(parsed, page)
                             }
-                            raw.mapNotNull { it.toGeneralSearchResponse() }
+                            raw.filterNot { it.isAnime }
+                                .mapNotNull { it.toGeneralSearchResponse() }
                         }
                     }
                 )
@@ -3707,14 +3080,167 @@ class CatalogoGeneralProvider(
             .toNewSearchResponseList()
     }
 
-    private val maxRecentAniListQueries = 20
-    private val recentAniListQueries = Collections.synchronizedMap(
-        object : LinkedHashMap<String, String>(24, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
-                return size > maxRecentAniListQueries
+    private val maxDirectSearchResults = 10
+    private val docQueryRegex = Regex("""\b(?:documental|documentales|documentary|docu)\b""", RegexOption.IGNORE_CASE)
+
+    private data class ScoredSearchResult(
+        val item: TmdbGeneralResult,
+        val titleTier: Int,
+        val votes: Int,
+        val popularity: Double,
+        val hasPoster: Boolean,
+        val isDoc: Boolean,
+        val isVeryOld: Boolean,
+        val isKnown: Boolean,
+        val totalScore: Double,
+    )
+
+    private fun filterAndRankSearchResults(
+        query: String,
+        raw: List<TmdbGeneralResult>,
+    ): List<TmdbGeneralResult> {
+        val candidates = raw.filter {
+            it.mediaType != "person" &&
+                !it.isAnime &&
+                it.id != null &&
+                it.displayTitle.isNotBlank()
+        }.distinctBy { "${it.isTv}-${it.id}" }
+        if (candidates.isEmpty()) return emptyList()
+
+        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+        val queryNorm = stripAccents(query)
+            .lowercase(Locale.US)
+            .replace(Regex("""[^a-z0-9\s]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        val queryComp = comparableName(query).lowercase(Locale.US)
+        val queryTokens = normalizedTokens(query)
+        val queryMentionsDoc = docQueryRegex.containsMatchIn(queryNorm)
+
+        fun titleTierFor(item: TmdbGeneralResult): Int {
+            val titles = listOfNotNull(item.title, item.originalTitle, item.name, item.originalName)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+            var best = 0
+            for (t in titles) {
+                val tComp = comparableName(t).lowercase(Locale.US)
+                val tNorm = stripAccents(t)
+                    .lowercase(Locale.US)
+                    .replace(Regex("""[^a-z0-9\s]+"""), " ")
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+                val tTokens = normalizedTokens(t)
+                val tier = when {
+                    (queryComp.isNotBlank() && tComp == queryComp) ||
+                        (queryTokens.isNotEmpty() && tTokens == queryTokens) -> 4
+                    (queryTokens.isNotEmpty() && tTokens.size >= queryTokens.size && tTokens.take(queryTokens.size) == queryTokens) ||
+                        (queryNorm.length >= 4 && tNorm.startsWith(queryNorm)) -> 3
+                    queryTokens.isNotEmpty() && queryTokens.all { qt ->
+                        tTokens.any { tt -> tt == qt || (qt.length >= 4 && tt.startsWith(qt)) }
+                    } -> 2
+                    (queryNorm.length >= 3 && queryNorm in tNorm) ||
+                        (
+                            queryTokens.size >= 2 &&
+                                queryTokens.count { qt ->
+                                    tTokens.any { tt -> tt == qt || (qt.length >= 4 && tt.startsWith(qt)) }
+                                } * 2 >= queryTokens.size
+                            ) -> 1
+                    else -> 0
+                }
+                if (tier > best) best = tier
+                if (best == 4) break
+            }
+            return best
+        }
+
+        val scored = candidates.map { item ->
+            val titleTier = titleTierFor(item)
+            val votes = (item.voteCount ?: 0).coerceAtLeast(0)
+            val pop = (item.popularity ?: 0.0).coerceAtLeast(0.0)
+            val year = item.year
+            val hasPoster = !item.posterPath.isNullOrBlank()
+            val isDoc = item.genreIds.orEmpty().contains(99)
+            val isRecent = year != null && year >= currentYear - 1
+            val isVeryOld = year != null && year < 1990
+
+            val isKnown = hasPoster && (
+                votes >= 35 ||
+                    pop >= 8.0 ||
+                    (isRecent && (votes >= 3 || pop >= 2.0 || titleTier >= 3)) ||
+                    (titleTier == 4 && (votes >= 10 || pop >= 2.5))
+                )
+
+            val titleScore = when (titleTier) {
+                4 -> 120.0
+                3 -> 85.0
+                2 -> 60.0
+                1 -> 25.0
+                else -> 0.0
+            }
+            val popScore = ln(1.0 + votes.toDouble()) * 7.0 + ln(1.0 + pop) * 5.0
+            val posterPenalty = if (hasPoster) 0.0 else -45.0
+            val docPenalty = if (isDoc && !queryMentionsDoc && titleTier < 4) -40.0 else 0.0
+            val oldObscurePenalty = if (isVeryOld && votes < 300) -25.0 else 0.0
+
+            ScoredSearchResult(
+                item = item,
+                titleTier = titleTier,
+                votes = votes,
+                popularity = pop,
+                hasPoster = hasPoster,
+                isDoc = isDoc,
+                isVeryOld = isVeryOld,
+                isKnown = isKnown,
+                totalScore = titleScore + popScore + posterPenalty + docPenalty + oldObscurePenalty,
+            )
+        }
+
+        var pool = scored.filter { it.isKnown }
+        if (pool.isEmpty()) {
+            val fallback = scored.filter { it.hasPoster && it.titleTier >= 1 }
+                .ifEmpty { scored.filter { it.hasPoster } }
+                .ifEmpty { scored }
+            return fallback
+                .sortedWith(
+                    compareByDescending<ScoredSearchResult> { it.totalScore }
+                        .thenByDescending { it.votes }
+                        .thenByDescending { it.popularity }
+                )
+                .take(5)
+                .map { it.item }
+        }
+
+        if (!queryMentionsDoc && pool.any { !it.isDoc }) {
+            pool = pool.filterNot { it.isDoc && it.votes < 200 && it.titleTier < 4 }
+        }
+        if (pool.any { it.titleTier >= 2 }) {
+            pool = pool.filter {
+                it.titleTier >= 2 ||
+                    (it.titleTier == 1 && (it.votes >= 150 || it.popularity >= 12.0)) ||
+                    it.votes >= 800 ||
+                    it.popularity >= 30.0
             }
         }
-    )
+        if (pool.any { it.titleTier == 4 && (it.votes >= 200 || it.popularity >= 15.0) }) {
+            pool = pool.filter {
+                it.titleTier >= 2 || it.votes >= 300 || it.popularity >= 20.0
+            }
+        }
+        val withoutOldObscure = pool.filterNot { it.isVeryOld && it.votes < 150 && it.titleTier < 4 }
+        if (withoutOldObscure.size >= 2) {
+            pool = withoutOldObscure
+        }
+
+        return pool
+            .sortedWith(
+                compareByDescending<ScoredSearchResult> { it.totalScore }
+                    .thenByDescending { it.votes }
+                    .thenByDescending { it.popularity }
+            )
+            .take(maxDirectSearchResults)
+            .map { it.item }
+    }
 
     override suspend fun search(query: String, page: Int): SearchResponseList? {
         val trimmed = query.trim()
@@ -3728,166 +3254,27 @@ class CatalogoGeneralProvider(
             return executeFilteredSearch(body, page)
         }
 
+        if (page > 1) return emptyList<SearchResponse>().toNewSearchResponseList()
+
         val tmdbRaw = parseJson<TmdbGeneralPageResult>(
             tmdbGet(
                 "/search/multi",
                 buildMap {
                     put("query", trimmed)
-                    put("page", "$page")
+                    put("page", "1")
                 }
             )
         ).results.orEmpty()
 
-        val nonPerson = tmdbRaw.filter { it.mediaType != "person" }
-        val normalizedKey = stripAccents(trimmed).lowercase(Locale.US)
-        val rememberedAniQuery = if (page > 1) recentAniListQueries[normalizedKey] else null
-        val firstAnimeIdx = nonPerson.indexOfFirst { it.isAnime }
-        val hasTopAnime = firstAnimeIdx in 0..2 ||
-            (nonPerson.isNotEmpty() && nonPerson.count { it.isAnime } * 2 >= nonPerson.size)
-        val shouldQueryAniList = trimmed.length >= 2 && (
-            hasTopAnime ||
-                (page == 1 && nonPerson.isEmpty()) ||
-                rememberedAniQuery != null
-            )
-
-        if (shouldQueryAniList) {
-            val effectiveQuery = rememberedAniQuery ?: trimmed
-            var matchedAniQuery = effectiveQuery
-            val aniMedia = withTimeoutOrNull(4_500L) {
-                safeRow {
-                    val primary = aniListSearchByTitle(effectiveQuery, page)
-                    if (primary.isNotEmpty() || rememberedAniQuery != null || firstAnimeIdx < 0) {
-                        primary
-                    } else {
-                        val altQuery = nonPerson[firstAnimeIdx]
-                            .let { it.originalName ?: it.originalTitle }
-                            ?.trim()
-                            ?.takeIf { it.isNotBlank() && !it.equals(trimmed, ignoreCase = true) }
-                        if (altQuery != null) {
-                            matchedAniQuery = altQuery
-                            aniListSearchByTitle(altQuery, page)
-                        } else {
-                            emptyList()
-                        }
-                    }
-                }
-            }.orEmpty()
-
-            val aniResponses = aniMedia.mapNotNull { it.toGeneralSearchResponse() }
-            if (aniResponses.isNotEmpty()) {
-                recentAniListQueries[normalizedKey] = matchedAniQuery
-                val out = mutableListOf<SearchResponse>()
-                if (firstAnimeIdx > 0) {
-                    nonPerson.take(firstAnimeIdx)
-                        .filterNot { it.isAnime }
-                        .mapNotNullTo(out) { it.toGeneralSearchResponse() }
-                }
-                out.addAll(aniResponses)
-                if (firstAnimeIdx >= 0) {
-                    nonPerson.drop(firstAnimeIdx)
-                        .filterNot { it.isAnime }
-                        .mapNotNullTo(out) { it.toGeneralSearchResponse() }
-                } else {
-                    nonPerson.filterNot { it.isAnime }
-                        .mapNotNullTo(out) { it.toGeneralSearchResponse() }
-                }
-                return out.distinctBy { it.url }.toNewSearchResponseList()
-            }
-        }
-
-        return nonPerson.mapNotNull { it.toGeneralSearchResponse() }.toNewSearchResponseList()
-    }
-
-    private suspend fun loadAniList(
-        id: Int,
-        url: String,
-        fallback: CatalogoGeneralData,
-    ): LoadResponse? {
-        val media = aniListMediaDetails(id) ?: return null
-        val title = media.displayTitle.takeIf { it.isNotBlank() } ?: fallback.title ?: return null
-        val altTitles = buildAniListAltTitles(media, title)
-        val year = fallback.year ?: media.year
-        val poster = media.coverImage?.extraLarge ?: media.coverImage?.large
-        val backdrop = media.bannerImage ?: poster
-        val score = Score.from10(media.averageScore?.div(10.0))
-        val plot = cleanAniListDescription(media.description)
-        val tags = media.genres
-        val durationSec = media.duration?.let { it * 60 }
-
-        if (media.isMovie) {
-            val deferred = GeneralDeferredData(
-                title = title,
-                altTitles = altTitles.takeIf { it.isNotEmpty() },
-                year = year,
-                isTv = false,
-                isAnime = true,
-                exactEntry = true,
-            ).toJson()
-            return newMovieLoadResponse(title, url, TvType.Movie, dataUrl = deferred) {
-                this.posterUrl = poster
-                this.backgroundPosterUrl = backdrop
-                this.year = year
-                this.plot = plot
-                this.score = score
-                this.tags = tags
-                this.duration = media.duration
-            }
-        }
-
-        val aired = media.nextAiringEpisode?.episode?.let { (it - 1).coerceAtLeast(0) }
-        val totalEpisodes = when {
-            media.episodes != null && aired != null -> minOf(media.episodes, aired)
-            media.episodes != null -> media.episodes
-            aired != null -> aired
-            else -> 0
-        }
-        val detectedSeason = listOfNotNull(media.title?.english, media.title?.romaji, title)
-            .firstNotNullOfOrNull { detectSeasonNumber(it) }
-            ?: 1
-        val storedAlts = altTitles.takeIf { it.isNotEmpty() }
-
-        val episodes = ArrayList<Episode>(totalEpisodes)
-        for (epNum in 1..totalEpisodes) {
-            @Suppress("DEPRECATION_ERROR")
-            episodes.add(
-                Episode(
-                    data = GeneralDeferredData(
-                        title = title,
-                        altTitles = storedAlts,
-                        year = year,
-                        isTv = true,
-                        isAnime = true,
-                        season = detectedSeason,
-                        episode = epNum,
-                        index = epNum - 1,
-                        exactEntry = true,
-                    ).toJson(),
-                    name = "Episodio $epNum",
-                    season = detectedSeason,
-                    episode = epNum,
-                    runTime = durationSec,
-                )
-            )
-        }
-
-        return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes = episodes) {
-            this.posterUrl = poster
-            this.backgroundPosterUrl = backdrop
-            this.year = year
-            this.plot = plot
-            this.score = score
-            this.tags = tags
-            this.comingSoon = totalEpisodes == 0
-        }
+        return filterAndRankSearchResults(trimmed, tmdbRaw)
+            .mapNotNull { it.toGeneralSearchResponse() }
+            .toNewSearchResponseList()
     }
 
     override suspend fun load(url: String): LoadResponse? {
         val data = tryParseJson<CatalogoGeneralData>(url) ?: return null
         if (data.id == HELP_CARD_ID) {
             return buildSearchHelpLoadResponse(url)
-        }
-        if (data.source == SOURCE_ANILIST && data.id != null) {
-            return loadAniList(data.id, url, data)
         }
 
         var id = data.id
@@ -3906,10 +3293,9 @@ class CatalogoGeneralProvider(
         }
 
         val title = details.displayTitle.takeIf { it.isNotBlank() } ?: return null
-        val isAnime = details.isAnime
-        val altTitles = buildAltTitles(details, title, isAnime)
-        val esAltTitles = if (!isTv && !isAnime) buildLatAmAltTitles(details, title) else emptyList()
-        val spainAltTitles = if (!isTv && !isAnime) buildSpainAltTitles(details, title, esAltTitles) else emptyList()
+        val altTitles = buildAltTitles(details, title)
+        val esAltTitles = if (!isTv) buildLatAmAltTitles(details, title) else emptyList()
+        val spainAltTitles = if (!isTv) buildSpainAltTitles(details, title, esAltTitles) else emptyList()
         val type = if (isTv) TvType.TvSeries else TvType.Movie
         val year = data.year ?: details.year
         val poster = getImageUrl(details.posterPath)
@@ -3918,7 +3304,7 @@ class CatalogoGeneralProvider(
         val tags = details.genres?.mapNotNull { it.name }
 
         return if (isTv) {
-            val episodes = buildTmdbEpisodes(id, title, altTitles, year, isAnime, details.seasons)
+            val episodes = buildTmdbEpisodes(id, title, altTitles, year, details.seasons)
             newTvSeriesLoadResponse(title, url, type, episodes = episodes) {
                 this.posterUrl = poster
                 this.backgroundPosterUrl = backdrop
@@ -3937,7 +3323,6 @@ class CatalogoGeneralProvider(
                 spainAltTitles = spainAltTitles.takeIf { it.isNotEmpty() },
                 year = year,
                 isTv = false,
-                isAnime = isAnime,
                 runtimeMinutes = details.runtime,
                 releaseDate = details.releaseDate,
             ).toJson()
@@ -3964,7 +3349,7 @@ class CatalogoGeneralProvider(
             logError(e)
             emptyList()
         }
-        val candidates = results.filter { it.mediaType != "person" && it.id != null }
+        val candidates = results.filter { it.mediaType != "person" && !it.isAnime && it.id != null }
         val wanted = comparableName(title)
         fun matches(candidate: TmdbGeneralResult): Boolean =
             comparableName(candidate.displayTitle) == wanted ||
@@ -3979,7 +3364,6 @@ class CatalogoGeneralProvider(
         title: String,
         altTitles: List<String>,
         year: Int?,
-        isAnime: Boolean,
         seasons: List<GeneralSeason>?,
     ): List<Episode> {
         val validSeasons = seasons.orEmpty()
@@ -4024,7 +3408,6 @@ class CatalogoGeneralProvider(
                             altTitles = storedAlts,
                             year = year,
                             isTv = true,
-                            isAnime = isAnime,
                             season = seasonNumber,
                             episode = episodeNumber,
                             index = index,
@@ -4139,7 +3522,7 @@ class CatalogoGeneralProvider(
         }
 
         tryParseJson<GeneralDeferredData>(data)?.let { deferred ->
-            if (!deferred.isTv && !deferred.isAnime) {
+            if (!deferred.isTv) {
                 val okApi = validApis.firstOrNull { it.isOkRuProvider() }
                 if (okApi != null) {
                     val recentRelease = isRecentRelease(deferred.releaseDate)
@@ -4348,18 +3731,6 @@ class CatalogoGeneralProvider(
         return false
     }
 
-    private fun extractAnimeEpisodes(anime: AnimeLoadResponse): List<List<Episode>> {
-        val out = mutableListOf<List<Episode>>()
-        anime.episodes[DubStatus.Dubbed]?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
-        anime.episodes[DubStatus.Subbed]?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
-        anime.episodes.forEach { (status, eps) ->
-            if (status != DubStatus.Dubbed && status != DubStatus.Subbed && eps.isNotEmpty()) {
-                out.add(eps)
-            }
-        }
-        return out
-    }
-
     private fun pickEpisode(
         episodes: List<Episode>,
         season: Int?,
@@ -4408,7 +3779,7 @@ class CatalogoGeneralProvider(
         val esAlts = deferred.esAltTitles.orEmpty()
         val spainAlts = deferred.spainAltTitles.orEmpty()
         val enAlts = deferred.altTitles.orEmpty()
-        val combinedAlts = if (!deferred.isTv && !deferred.isAnime) {
+        val combinedAlts = if (!deferred.isTv) {
             (esAlts.take(1) + spainAlts.take(1) + enAlts.take(1) + esAlts.drop(1) + spainAlts.drop(1) + enAlts.drop(1)).distinct()
         } else {
             enAlts
@@ -4420,7 +3791,6 @@ class CatalogoGeneralProvider(
             matchName = filterName(deferred.title),
             searchYear = deferred.year,
             isTv = deferred.isTv,
-            isAnime = deferred.isAnime,
             season = deferred.season,
             episode = deferred.episode,
             absolute = deferred.index,
@@ -4431,10 +3801,6 @@ class CatalogoGeneralProvider(
             return matches.flatMap { match ->
                 when (val loaded = match.loaded) {
                     is MovieLoadResponse -> listOf(GeneralCrossSource(match.providerName, loaded.dataUrl))
-                    is AnimeLoadResponse -> extractAnimeEpisodes(loaded)
-                        .mapNotNull { it.firstOrNull() }
-                        .distinctBy { it.data }
-                        .map { GeneralCrossSource(match.providerName, it.data) }
                     else -> emptyList()
                 }
             }
@@ -4449,14 +3815,6 @@ class CatalogoGeneralProvider(
                     pickEpisode(loaded.episodes, season, episode, absolute, match.seasonSpecific)
                         ?.let { listOf(GeneralCrossSource(match.providerName, it.data)) }
                         ?: emptyList()
-                }
-                is AnimeLoadResponse -> {
-                    extractAnimeEpisodes(loaded)
-                        .mapNotNull { eps ->
-                            pickEpisode(eps, season, episode, absolute, match.seasonSpecific)
-                        }
-                        .distinctBy { it.data }
-                        .map { GeneralCrossSource(match.providerName, it.data) }
                 }
                 else -> emptyList()
             }
