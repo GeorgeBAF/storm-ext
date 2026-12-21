@@ -24,6 +24,8 @@ import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.ProviderType
+import java.text.Normalizer
+import java.util.Locale
 
 /**
  * Unwraps a (possibly themed or wrapped) context until the hosting activity.
@@ -42,6 +44,21 @@ fun Context.findAppCompatActivity(): AppCompatActivity? {
 private fun Context.isTelevision(): Boolean =
     (resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
         Configuration.UI_MODE_TYPE_TELEVISION
+
+private fun MainAPI.isOkRuProvider(): Boolean {
+    val cleanName = Normalizer.normalize(this.name, Normalizer.Form.NFD)
+        .replace(Regex("""\p{InCombiningDiacriticalMarks}+"""), "")
+        .lowercase(Locale.US)
+        .replace(Regex("""[^a-z0-9]"""), "")
+    return cleanName == "okru" ||
+        cleanName == "ok" ||
+        this.mainUrl.contains("ok.ru", ignoreCase = true)
+}
+
+private fun MainAPI.isAllowedSpanishLang(): Boolean {
+    val l = this.lang.lowercase(Locale.US)
+    return l == "mx" || l == "es" || l.startsWith("es-")
+}
 
 /**
  * Settings panel for the catalog providers (CatalogoInfantil, CatalogoNetflix,
@@ -90,13 +107,18 @@ class CatalogoSourceFilterFragment(
     ): View {
         val ctx = requireContext()
         val isTv = ctx.isTelevision()
+        val isGeneral = filter.catalogKey == CatalogoSourceFilter.KEY_GENERAL
 
-        // Same candidates the provider itself searches: same language and not
-        // another meta provider (a catalog must not delegate to a catalog).
+        // Same candidates the provider itself searches: compatible language (plus
+        // OKRu in CatalogoGeneral) and not another meta provider.
         providers = APIHolder.apis.filter {
-            it.lang.equals(providerLang, ignoreCase = true) &&
-                it.providerType != ProviderType.MetaProvider
-        }.sortedBy { it.name.lowercase() }
+            val langMatches = if (isGeneral) {
+                it.isAllowedSpanishLang() || it.isOkRuProvider()
+            } else {
+                it.lang.equals(providerLang, ignoreCase = true)
+            }
+            langMatches && it.providerType != ProviderType.MetaProvider
+        }.sortedBy { it.name.lowercase(Locale.US) }
 
         // TV is watched from a distance: bigger type and taller rows.
         val titleTextSize = if (isTv) 22f else 20f
@@ -232,7 +254,7 @@ class CatalogoSourceFilterFragment(
 
         root.addView(TextView(ctx).apply {
             text = if (providers.isEmpty()) {
-                "No hay otros proveedores instalados con idioma español latino."
+                "No hay otros proveedores instalados compatibles."
             } else {
                 ""
             }
