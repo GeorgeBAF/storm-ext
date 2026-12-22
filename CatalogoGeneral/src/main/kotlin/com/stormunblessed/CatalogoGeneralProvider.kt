@@ -690,14 +690,116 @@ class CatalogoGeneralProvider(
     private val dubbedTagRegex = Regex("""\b(?:doblado|doblada|doblaje|dub|dubbed|castellano)\b""", RegexOption.IGNORE_CASE)
     private val subbedTagRegex = Regex("""\b(?:sub\s+espanol|subtitulado|subtitulada|subbed|sub)\b""", RegexOption.IGNORE_CASE)
     private val primaryNonLatinoRegex = Regex(
-        """\b(?:sub\s*espanol|sub\s*esp|subtitulado|subtitulada|subbed|vose|legendado|castellano|espana|ingles|english|sub)\b""",
+        """\b(?:sub\s*espanol|sub\s*esp|subtitulado|subtitulada|subtitulos|subtitulo|subbed|subs|subt|sub|vose|legendado|castellano|espana|ingles|english)\b""",
         RegexOption.IGNORE_CASE,
     )
-    private fun hasSolidPrimaryLatinoLinks(links: List<ExtractorLink>): Boolean {
-        return links.any { link ->
-            val clean = stripAccents("${link.source} ${link.name}").replace('_', ' ')
-            !primaryNonLatinoRegex.containsMatchIn(clean) && link.quality !in 1..359
+    private val primarySpainOnlyRegex = Regex("""\b(?:espanol|esp)\b""", RegexOption.IGNORE_CASE)
+    private val primaryFlakyMirrorRegex = Regex("""\bdood(?:stream)?""", RegexOption.IGNORE_CASE)
+    private val flakyLinkProbeTimeoutMs = 2_500L
+
+    private fun isPrimaryLatinoCandidate(link: ExtractorLink): Boolean {
+        if (link.quality in 1..359) return false
+        val clean = stripAccents("${link.source} ${link.name}").replace('_', ' ')
+        if (primaryNonLatinoRegex.containsMatchIn(clean)) return false
+        val hasLatinoTag = latinoTagRegex.containsMatchIn(clean) || clean.contains("latino", ignoreCase = true)
+        if (primarySpainOnlyRegex.containsMatchIn(clean) && !hasLatinoTag) return false
+        return true
+    }
+
+    private fun isPrimaryFlakyMirror(link: ExtractorLink): Boolean {
+        val clean = stripAccents("${link.source} ${link.name}").replace('_', ' ')
+        return primaryFlakyMirrorRegex.containsMatchIn(clean)
+    }
+
+    private suspend fun probeVideoLinkAlive(link: ExtractorLink): Boolean {
+        val targetUrl = link.url.trim()
+        if (!targetUrl.startsWith("http://", ignoreCase = true) && !targetUrl.startsWith("https://", ignoreCase = true)) {
+            return false
         }
+        return withTimeoutOrNull(flakyLinkProbeTimeoutMs) {
+            try {
+                val probeHeaders = buildMap {
+                    putAll(link.headers)
+                    put("Range", "bytes=0-511")
+                }
+                val response = app.get(
+                    url = targetUrl,
+                    headers = probeHeaders,
+                    referer = link.referer.takeIf { it.isNotBlank() },
+                    timeout = 3L,
+                )
+                response.okhttpResponse.use { okResp ->
+                    if (okResp.code !in 200..299) return@withTimeoutOrNull false
+                    val contentType = okResp.header("Content-Type").orEmpty().lowercase(Locale.US)
+                    if (
+                        contentType.contains("text/html") ||
+                        contentType.contains("application/xhtml") ||
+                        contentType.contains("application/json")
+                    ) {
+                        return@withTimeoutOrNull false
+                    }
+
+                    val buf = ByteArray(512)
+                    var read = 0
+                    val stream = okResp.body?.byteStream()
+                    if (stream != null) {
+                        while (read < buf.size) {
+                            val n = stream.read(buf, read, buf.size - read)
+                            if (n <= 0) break
+                            read += n
+                        }
+                    }
+                    if (read < 16) return@withTimeoutOrNull false
+
+                    val headAscii = String(buf, 0, read, Charsets.ISO_8859_1)
+                    val headTrim = headAscii.trimStart()
+                    if (
+                        headTrim.startsWith("<!doctype", ignoreCase = true) ||
+                        headTrim.startsWith("<html", ignoreCase = true) ||
+                        headTrim.startsWith("<head", ignoreCase = true) ||
+                        headTrim.startsWith("<script", ignoreCase = true) ||
+                        headTrim.startsWith("<body", ignoreCase = true) ||
+                        headTrim.startsWith("{") ||
+                        headTrim.startsWith("[")
+                    ) {
+                        return@withTimeoutOrNull false
+                    }
+                    if (headTrim.startsWith("#EXTM3U")) return@withTimeoutOrNull true
+                    if (headTrim.contains("<MPD", ignoreCase = true)) return@withTimeoutOrNull true
+
+                    val box4 = headAscii.substring(4, 8)
+                    val isMp4 = box4 == "ftyp" || box4 == "moov" || box4 == "mdat" || box4 == "free" || box4 == "wide"
+                    val isEbml = buf[0] == 0x1A.toByte() && buf[1] == 0x45.toByte() && buf[2] == 0xDF.toByte() && buf[3] == 0xA3.toByte()
+                    val isFlv = headAscii.startsWith("FLV")
+                    val isRiff = headAscii.startsWith("RIFF")
+                    val isOgg = headAscii.startsWith("OggS")
+                    val isTs = buf[0] == 0x47.toByte() && (read < 189 || buf[188] == 0x47.toByte())
+                    if (isMp4 || isEbml || isFlv || isRiff || isOgg || isTs) return@withTimeoutOrNull true
+
+                    val isBinaryContent = (0 until read).any { idx ->
+                        val b = buf[idx].toInt() and 0xFF
+                        (b < 0x20 && b != 0x09 && b != 0x0A && b != 0x0D) || b == 0x7F
+                    }
+                    val isMediaMime = contentType.startsWith("video/") ||
+                        contentType.contains("mpegurl") ||
+                        contentType.contains("dash+xml") ||
+                        contentType.contains("octet-stream")
+                    isMediaMime && isBinaryContent
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                false
+            }
+        } ?: false
+    }
+
+    private suspend fun hasSolidPrimaryLatinoLinks(links: List<ExtractorLink>): Boolean {
+        val latinoCandidates = links.filter { isPrimaryLatinoCandidate(it) }
+        if (latinoCandidates.isEmpty()) return false
+        if (latinoCandidates.any { !isPrimaryFlakyMirror(it) }) return true
+        // Solo respondió DoodStream en latino: verificar con sonda rápida que entregue video real y no error 3001
+        return latinoCandidates.take(2).amap { probeVideoLinkAlive(it) }.any { it }
     }
 
     private fun languageRank(name: String): Int {
@@ -3907,13 +4009,13 @@ class CatalogoGeneralProvider(
                         }
                     } else {
                         // Estrenos recientes (< 180 días): priorizar tradicionales; OKRu solo entra
-                        // si los tradicionales no entregaron enlaces latinos sólidos (ej. solo subtitulado o <360p).
+                        // si los tradicionales no entregaron enlaces latinos sólidos y vivos (ej. solo subtitulado, español sin latino o DoodStream caído).
                         val primaryLinks = Collections.synchronizedList(mutableListOf<ExtractorLink>())
                         val primaryCb: (ExtractorLink) -> Unit = { link ->
                             primaryLinks.add(link)
                             wrappedCallback(link)
                         }
-                        val (primaryStats, strictOkStats) = supervisorScope {
+                        val (primaryStats, strictOkStats, primarySolid) = supervisorScope {
                             val okStrictJob = async {
                                 val res = resolveOkRuMovieSources(
                                     okApi,
@@ -3930,26 +4032,25 @@ class CatalogoGeneralProvider(
                                 0 to 0
                             }
                             val pSnap = synchronized(primaryLinks) { primaryLinks.toList() }
-                            if (hasSolidPrimaryLatinoLinks(pSnap)) {
+                            val isSolid = hasSolidPrimaryLatinoLinks(pSnap)
+                            if (isSolid) {
                                 // Ya hay buenos enlaces latinos en los plugins de respaldo: cancelar OKRu y omitirlo
                                 okStrictJob.cancel()
-                                pStats to Triple(emptyList<BufferedOkSource>(), 0, 0)
+                                Triple(pStats, Triple(emptyList<BufferedOkSource>(), 0, 0), true)
                             } else {
-                                pStats to okStrictJob.await()
+                                Triple(pStats, okStrictJob.await(), false)
                             }
                         }
                         totalBlocked += primaryStats.first + strictOkStats.second
                         totalSources += primaryStats.second + strictOkStats.third
 
-                        val primaryLinksSnap = synchronized(primaryLinks) { primaryLinks.toList() }
-                        val primarySolid = hasSolidPrimaryLatinoLinks(primaryLinksSnap)
                         if (!primarySolid) {
                             val strictOkSnap = strictOkStats.first
                             val strictHdRecent = strictOkSnap.filter {
                                 it.isStrict && !it.isLastResort && it.maxQuality >= okRuMinSatisfactoryQuality
                             }
                             if (linksFound.get()) {
-                                // Tradicionales solo dieron subtitulado/castellano/<360p: sumar OKRu Latino 720p+
+                                // Tradicionales solo dieron subtitulado/castellano/<360p o DoodStream caído: sumar OKRu Latino 720p+
                                 strictHdRecent.forEach { entry ->
                                     entry.subs.forEach(subtitleCallback)
                                     entry.links.forEach(wrappedCallback)
