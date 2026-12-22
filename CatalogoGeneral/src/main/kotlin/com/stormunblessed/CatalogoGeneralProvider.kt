@@ -4,7 +4,10 @@ import android.widget.Toast
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.cloudstream3.APIHolder.apis
 import com.lagradost.cloudstream3.APIHolder.getApiFromNameNull
+import com.lagradost.cloudstream3.AnimeLoadResponse
+import com.lagradost.cloudstream3.AnimeSearchResponse
 import com.lagradost.cloudstream3.CommonActivity
+import com.lagradost.cloudstream3.DubStatus
 import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
@@ -227,8 +230,9 @@ class CatalogoGeneralProvider(
         private const val HELP_DATA_TOKEN = "__catalogo_general_help__"
 
         val SEARCH_HELP_TEXT = """
-            Empieza con / en el buscador y combina los filtros en cualquier orden. Sin tipo, busca solo películas.
+            Empieza con / en el buscador para abrir categorías completas en cuadrícula o combinar filtros en cualquier orden. Sin tipo, busca solo películas.
 
+            • Atajos de inicio: /estrenos, /tendencias, /especial, /clasicos, /mejores, /series, /animacion
             • Tipos: peli, serie (combinables: /peli serie terror)
             • Orden: popularidad por defecto; agrega top para mejor nota
             • Años: 2024, 2015-2020, 2000s, 2010s
@@ -236,6 +240,8 @@ class CatalogoGeneralProvider(
             • Géneros: accion, aventura, animacion, comedia, crimen, documental, drama, familia, infantil, fantasia, historia, terror, musica, misterio, romance, scifi, thriller, guerra, western, reality, telenovela
 
             Ejemplos:
+            /clasicos
+            /estrenos
             /accion scifi
             /terror 2024
             /comedia 2010s top
@@ -300,8 +306,23 @@ class CatalogoGeneralProvider(
         return Regex("""[^a-zA-Z0-9-]""").replace(stripAccents(name), "")
     }
 
+    private val trailingNoiseRegex = Regex("""(?:\s*[\(\[\]\)\-–—:|/]+)+\s*$""")
+    private val trailingYearWithPrefixRegex = Regex("""^(.+?)\s*[\(\[]?(?:19\d{2}|20[0-3]\d)[\)\]]?\s*$""")
+
     private fun comparableName(name: String): String {
-        return filterName(Regex("""\s*\(?\d{4}\)?\s*$""").replace(name, ""))
+        var cleaned = name.trim()
+        repeat(3) {
+            val withoutNoise = trailingNoiseRegex.replace(cleaned, "").trim()
+            val yearMatch = trailingYearWithPrefixRegex.matchEntire(withoutNoise)
+            val next = if (yearMatch != null && filterName(yearMatch.groupValues[1]).isNotBlank()) {
+                yearMatch.groupValues[1].trim()
+            } else {
+                withoutNoise
+            }
+            if (next == cleaned) return@repeat
+            cleaned = next
+        }
+        return filterName(cleaned)
     }
 
     private val latAmCountries = setOf("MX", "AR", "CO", "CL", "PE", "EC", "VE", "UY", "BO", "PY", "CR", "PA", "GT", "DO")
@@ -424,8 +445,13 @@ class CatalogoGeneralProvider(
         }
 
     private val providerSearchTimeoutMs = 3_500L
+    private val tvSearchTimeoutMs = 6_000L
+    private val tvLoadTimeoutMs = 7_500L
     private val findMatchesDeadlineMs = 4_500L
-    private val fallbackLoadLinksTimeoutMs = 6_000L
+    private val tvFindMatchesDeadlineMs = 10_000L
+    private val fallbackLoadLinksTimeoutMs = 7_000L
+    private val tmdbSeasonTimeoutMs = 3_500L
+    private val tmdbEpisodesDeadlineMs = 8_000L
     private val maxMatchesForFallback = 8
     private val maxLoadsForFallback = 10
     private val maxCandidatesPerProvider = 2
@@ -463,14 +489,14 @@ class CatalogoGeneralProvider(
     )
     private val okRuRejectPhraseRegex = Regex("""\b(?:sub\s*esp|pt\s*br|tri\s*audio)\b""", RegexOption.IGNORE_CASE)
     private val okRuPartOneRegex = Regex("""\b(?:parte|part)\s*1\b""", RegexOption.IGNORE_CASE)
-    private val okRuYearRegex = Regex("""\b(19[3-9]\d|20[0-2]\d)\b""")
-    private val okRuStartsWithYearRegex = Regex("""^(19[3-9]\d|20[0-2]\d)\b""")
+    private val okRuYearRegex = Regex("""\b(19[3-9]\d|20[0-3]\d)\b""")
+    private val okRuStartsWithYearRegex = Regex("""^(19[3-9]\d|20[0-3]\d)\b""")
     private val okRuLeadingFillerRegex = Regex(
         """^(?:ver\s+online|pelicula\s+completa|pelicula|ver|online|estreno|full\s*hd|hd|uhd|4k|2160p|1080p|720p|480p|audio\s+latino|latino|audio\s+espanol|espanol)\s+""",
         RegexOption.IGNORE_CASE,
     )
     private val okRuRightCutRegex = Regex(
-        """\b(?:19[3-9]\d|20[0-2]\d|2160p|1080p|720p|480p|360p|4k|uhd|full\s*hd|hd|60fps|30fps|bluray|bdrip|brrip|dvdrip|webrip|web\s*dl|hdrip|x264|x265|hevc|audio\s+latino|espanol\s+latino|latino|lat|audio\s+espanol|espanol|pelicula\s+completa|ver\s+online|completa|remasterizada|extendida|extended|uncut|sin\s+censura|mp4|mkv|avi)\b""",
+        """\b(?:19[3-9]\d|20[0-3]\d|2160p|1080p|720p|480p|360p|4k|uhd|full\s*hd|hd|60fps|30fps|bluray|bdrip|brrip|dvdrip|webrip|web\s*dl|hdrip|x264|x265|hevc|audio\s+latino|espanol\s+latino|latino|lat|audio\s+espanol|espanol|pelicula\s+completa|ver\s+online|completa|remasterizada|extendida|extended|uncut|sin\s+censura|mp4|mkv|avi)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val okRuTrailingFillerWords = setOf(
@@ -606,11 +632,12 @@ class CatalogoGeneralProvider(
 
     private fun SearchResponse.typeOk(isTv: Boolean): Boolean {
         val t = this.type
-        if (t in animeTvTypes) return false
         return if (isTv) {
-            t?.let { it != TvType.Movie } ?: (this is TvSeriesSearchResponse)
+            t?.let { it != TvType.Movie && it != TvType.AnimeMovie }
+                ?: (this is TvSeriesSearchResponse || this is AnimeSearchResponse)
         } else {
-            t?.let { it == TvType.Movie } ?: (this is MovieSearchResponse)
+            t?.let { it == TvType.Movie || it == TvType.AnimeMovie }
+                ?: (this is MovieSearchResponse)
         }
     }
 
@@ -630,9 +657,18 @@ class CatalogoGeneralProvider(
         val languageRank: Int = 1,
     )
 
+    private fun stripSeasonMarker(name: String): String {
+        val stripped = Regex(
+            """(?:[\s:–-]+)?(?:\b(?:season|temporada)\s*\d+\b|\b\d+(?:st|nd|rd|th)\s+season\b|\bs\d+\b|\b(?:ii|iii|iv|v|vi)\b).*$""",
+            RegexOption.IGNORE_CASE,
+        ).replace(name, "").trim()
+        return stripped.trimEnd(':', '-', '–', ' ')
+    }
+
     private fun searchQueriesFor(
         title: String,
         altTitles: List<String>,
+        isTv: Boolean,
     ): List<String> {
         val out = LinkedHashSet<String>()
         val seenComp = HashSet<String>()
@@ -647,7 +683,7 @@ class CatalogoGeneralProvider(
 
         addQuery(title)
         altTitles.forEach { addQuery(it) }
-        return out.take(3)
+        return out.take(if (isTv) 4 else 3)
     }
 
     private val latinoTagRegex = Regex("""\b(?:audio\s+latino|latino|lat)\b""", RegexOption.IGNORE_CASE)
@@ -657,16 +693,10 @@ class CatalogoGeneralProvider(
         """\b(?:sub\s*espanol|sub\s*esp|subtitulado|subtitulada|subbed|vose|legendado|castellano|espana|ingles|english|sub)\b""",
         RegexOption.IGNORE_CASE,
     )
-    private val primaryFlakyMirrorRegex = Regex("""\bdood(?:stream)?\b""", RegexOption.IGNORE_CASE)
-
     private fun hasSolidPrimaryLatinoLinks(links: List<ExtractorLink>): Boolean {
-        val nonSubLatino = links.filter { link ->
-            val clean = stripAccents(link.name).replace('_', ' ')
+        return links.any { link ->
+            val clean = stripAccents("${link.source} ${link.name}").replace('_', ' ')
             !primaryNonLatinoRegex.containsMatchIn(clean) && link.quality !in 1..359
-        }
-        if (nonSubLatino.isEmpty()) return false
-        return nonSubLatino.any { link ->
-            !primaryFlakyMirrorRegex.containsMatchIn(stripAccents(link.name).replace('_', ' '))
         }
     }
 
@@ -732,6 +762,17 @@ class CatalogoGeneralProvider(
         return picked.take(maxCount)
     }
 
+    private fun expandConjunctionVariants(titles: Collection<String>): Set<String> {
+        val out = LinkedHashSet<String>()
+        for (t in titles) {
+            val base = filterName(t)
+            if (base.isNotBlank()) out.add(base)
+            val noAmp = filterName(Regex("""\s*(?:&|\+|\band\b|\by\b)\s*""", RegexOption.IGNORE_CASE).replace(stripAccents(t), " "))
+            if (noAmp.length >= 4 && !noAmp.equals(base, ignoreCase = true)) out.add(noAmp)
+        }
+        return out
+    }
+
     private suspend fun searchMatches(
         api: MainAPI,
         title: String,
@@ -742,17 +783,29 @@ class CatalogoGeneralProvider(
         season: Int?,
         exactEntry: Boolean = false,
     ): List<CandidateMatch> {
+        val timeoutMs = if (isTv) tvSearchTimeoutMs else providerSearchTimeoutMs
         return try {
-            withTimeout(providerSearchTimeoutMs) {
-                val queries = searchQueriesFor(title, altTitles)
-                val fullMatchNames = (listOf(title) + altTitles)
-                    .map { filterName(it) }
-                    .filter { it.isNotBlank() }
-                    .toSet()
-                val allMatchNames = (queries.map { filterName(it) } + fullMatchNames + matchName)
+            withTimeout(timeoutMs) {
+                val queries = searchQueriesFor(title, altTitles, isTv)
+                val fullMatchNames = expandConjunctionVariants(listOf(title) + altTitles)
+                val allMatchNames = (expandConjunctionVariants(queries) + fullMatchNames + matchName)
                     .filter { it.isNotBlank() }
                     .toSet()
                 val hasColon = title.contains(':') || altTitles.any { it.contains(':') }
+
+                fun matchesKnownTitle(rawName: String): Boolean {
+                    val rawComp = comparableName(rawName)
+                    if (allMatchNames.any { rawComp.equals(it, ignoreCase = true) }) return true
+                    val stripped = stripVariantSuffixes(rawName)
+                    val cleaned = comparableName(stripped)
+                    if (allMatchNames.any { cleaned.equals(it, ignoreCase = true) }) return true
+                    if (isTv) {
+                        val noSeason = comparableName(stripSeasonMarker(stripped))
+                        if (noSeason.isNotBlank() && allMatchNames.any { noSeason.equals(it, ignoreCase = true) }) return true
+                    }
+                    val noConj = comparableName(Regex("""\s*(?:&|\+|\band\b|\by\b)\s*""", RegexOption.IGNORE_CASE).replace(stripAccents(if (isTv) stripSeasonMarker(stripped) else stripped), " "))
+                    return noConj.length >= 4 && allMatchNames.any { noConj.equals(it, ignoreCase = true) }
+                }
 
                 for (query in queries) {
                     val searchResult = api.search(query, 1) ?: continue
@@ -760,10 +813,7 @@ class CatalogoGeneralProvider(
                     if (candidates.isEmpty()) continue
 
                     val matched = candidates.filter { item ->
-                        val rawComp = comparableName(item.name)
-                        if (allMatchNames.any { rawComp.equals(it, ignoreCase = true) }) return@filter true
-                        val cleaned = comparableName(stripVariantSuffixes(item.name))
-                        allMatchNames.any { cleaned.equals(it, ignoreCase = true) }
+                        matchesKnownTitle(item.name)
                     }.distinctBy { it.url }
 
                     if (matched.isNotEmpty()) {
@@ -877,9 +927,10 @@ class CatalogoGeneralProvider(
         }
     }
 
-    private suspend fun loadMatch(candidate: CandidateMatch): SearchMatch? {
+    private suspend fun loadMatch(candidate: CandidateMatch, isTv: Boolean): SearchMatch? {
+        val timeoutMs = if (isTv) tvLoadTimeoutMs else providerSearchTimeoutMs
         return try {
-            withTimeout(providerSearchTimeoutMs) {
+            withTimeout(timeoutMs) {
                 val loaded = candidate.api.load(candidate.searchResponse.url) ?: return@withTimeout null
                 SearchMatch(
                     providerName = candidate.api.name,
@@ -1166,7 +1217,7 @@ class CatalogoGeneralProvider(
             while (true) {
                 var next = okRuLeadingFillerRegex.replaceFirst(working, "").trim()
                 if (!titleStartsWithYear) {
-                    next = Regex("""^(?:19[3-9]\d|20[0-2]\d)\s+""").replaceFirst(next, "").trim()
+                    next = Regex("""^(?:19[3-9]\d|20[0-3]\d)\s+""").replaceFirst(next, "").trim()
                 }
                 if (next == working || next.isBlank()) break
                 working = next
@@ -1636,8 +1687,9 @@ class CatalogoGeneralProvider(
             }
         }
 
-        val ttl = if (matches.isNotEmpty()) searchCacheMs else partialSearchCacheMs
-        putSearchRamCache(cacheKey, SearchCacheEntry(now, ttl, matches), now)
+        if (matches.isNotEmpty()) {
+            putSearchRamCache(cacheKey, SearchCacheEntry(now, searchCacheMs, matches), now)
+        }
         return matches
     }
 
@@ -1673,6 +1725,9 @@ class CatalogoGeneralProvider(
         if (seasonSpecific) return false
         return when (val resp = loaded) {
             is TvSeriesLoadResponse -> episodeListCoversRequest(resp.episodes, season, episode, absolute)
+            is AnimeLoadResponse -> extractAnimeEpisodes(resp).any {
+                episodeListCoversRequest(it, season, episode, absolute)
+            }
             else -> false
         }
     }
@@ -1709,7 +1764,8 @@ class CatalogoGeneralProvider(
         val collected = Collections.synchronizedList(mutableListOf<SearchMatch>())
         val loads = AtomicInteger(0)
 
-        val completed = withTimeoutOrNull(findMatchesDeadlineMs) {
+        val deadlineMs = if (isTv) tvFindMatchesDeadlineMs else findMatchesDeadlineMs
+        val completed = withTimeoutOrNull(deadlineMs) {
             targetApis.amap { api ->
                 val candidates = searchMatches(
                     api = api,
@@ -1723,7 +1779,7 @@ class CatalogoGeneralProvider(
                 )
                 candidates.amap { candidate ->
                     if (loads.incrementAndGet() > maxLoadsForFallback) return@amap
-                    val loaded = loadMatch(candidate)
+                    val loaded = loadMatch(candidate, isTv)
                     if (loaded != null) {
                         collected.add(loaded)
                     }
@@ -1737,12 +1793,11 @@ class CatalogoGeneralProvider(
             .sortedByDescending { it.languageRank }
             .take(maxMatchesForFallback)
 
-        if (completed || result.isNotEmpty()) {
+        if (result.isNotEmpty()) {
             val ttl = if (completed) searchCacheMs else partialSearchCacheMs
             val storeAsBase = isTv &&
                 !exactEntry &&
                 season != null &&
-                result.isNotEmpty() &&
                 result.none { it.seasonSpecific } &&
                 result.any { it.canServeTvEpisode(season, episode, absolute) }
             val cacheKey = if (storeAsBase) baseKey else seasonKey
@@ -2099,11 +2154,44 @@ class CatalogoGeneralProvider(
         mainPage("animacion_adulta", "Animación Adulta", false),
     )
 
-    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val horizontal = false
-        val key = request.data
+    private data class MainPageRowResult(
+        val title: String,
+        val results: List<SearchResponse>,
+        val hasNext: Boolean,
+    )
+
+    private val mainPageShortcutAliases = mapOf(
+        "estrenos" to "estrenos_digitales",
+        "estreno" to "estrenos_digitales",
+        "estrenos digitales" to "estrenos_digitales",
+        "tendencias" to "tendencias",
+        "tendencia" to "tendencias",
+        "especial" to "especial_dinamico",
+        "especiales" to "especial_dinamico",
+        "especial del dia" to "especial_dinamico",
+        "mejores" to "mejor_calificadas_curadas",
+        "mejores puntuadas" to "mejor_calificadas_curadas",
+        "mejor puntuadas" to "mejor_calificadas_curadas",
+        "clasicos" to "clasicos_populares",
+        "clasico" to "clasicos_populares",
+        "clasicos populares" to "clasicos_populares",
+        "series" to "series_adictivas",
+        "series adictivas" to "series_adictivas",
+        "animacion" to "animacion_adulta",
+        "animacion adulta" to "animacion_adulta",
+        "guerreros" to "guerreros",
+        "hechos reales" to "hechos_reales",
+        "reales" to "hechos_reales",
+    )
+
+    private suspend fun loadMainPageRow(
+        key: String,
+        defaultTitle: String,
+        page: Int,
+        horizontal: Boolean = false,
+    ): MainPageRowResult {
         val recentMode = isRecentMode(key)
-        var rowTitle = request.name
+        var rowTitle = defaultTitle
 
         val raw = when (key) {
             "estrenos_digitales" -> tmdbDiscover(
@@ -2625,9 +2713,24 @@ class CatalogoGeneralProvider(
         val ordered = rowResults(filteredRaw).let { if (shouldShuffle) it.slotShuffle(key, page) else it }
         val results = ordered.mapNotNull { it.toGeneralSearchResponse(horizontal) }
 
+        return MainPageRowResult(
+            title = rowTitle,
+            results = results,
+            hasNext = results.isNotEmpty() && raw.size >= 20,
+        )
+    }
+
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        val horizontal = false
+        val row = loadMainPageRow(
+            key = request.data,
+            defaultTitle = request.name,
+            page = page,
+            horizontal = horizontal,
+        )
         return newHomePageResponse(
-            HomePageList(rowTitle, results, horizontal),
-            hasNext = results.isNotEmpty() && raw.size >= 20
+            HomePageList(row.title, row.results, horizontal),
+            hasNext = row.hasNext,
         )
     }
 
@@ -2810,7 +2913,7 @@ class CatalogoGeneralProvider(
         ) {
             this.comingSoon = true
             this.plot = SEARCH_HELP_TEXT
-            this.tags = listOf("Tipos", "Géneros", "Años", "Top", "Actores")
+            this.tags = listOf("Atajos", "Tipos", "Géneros", "Años", "Top", "Actores")
         }
     }
 
@@ -3353,10 +3456,18 @@ class CatalogoGeneralProvider(
         val trimmed = query.trim()
         if (trimmed.startsWith("/")) {
             val body = trimmed.drop(1).trim()
-            val normalizedBody = stripAccents(body).lowercase(Locale.US)
+            val normalizedBody = stripAccents(body)
+                .lowercase(Locale.US)
+                .replace(Regex("""\s+"""), " ")
+                .trim()
             if (normalizedBody.isBlank() || normalizedBody in helpTriggerWords) {
                 val items = if (page == 1) listOf(buildSearchHelpCard()) else emptyList()
                 return items.toNewSearchResponseList()
+            }
+            mainPageShortcutAliases[normalizedBody]?.let { rowKey ->
+                val defaultTitle = mainPage.firstOrNull { it.data == rowKey }?.name ?: rowKey
+                val row = loadMainPageRow(rowKey, defaultTitle, page, horizontal = false)
+                return row.results.toNewSearchResponseList()
             }
             return executeFilteredSearch(body, page)
         }
@@ -3401,8 +3512,8 @@ class CatalogoGeneralProvider(
 
         val title = details.displayTitle.takeIf { it.isNotBlank() } ?: return null
         val altTitles = buildAltTitles(details, title)
-        val esAltTitles = if (!isTv) buildLatAmAltTitles(details, title) else emptyList()
-        val spainAltTitles = if (!isTv) buildSpainAltTitles(details, title, esAltTitles) else emptyList()
+        val esAltTitles = buildLatAmAltTitles(details, title)
+        val spainAltTitles = buildSpainAltTitles(details, title, esAltTitles)
         val type = if (isTv) TvType.TvSeries else TvType.Movie
         val year = data.year ?: details.year
         val poster = getImageUrl(details.posterPath)
@@ -3411,7 +3522,7 @@ class CatalogoGeneralProvider(
         val tags = details.genres?.mapNotNull { it.name }
 
         return if (isTv) {
-            val episodes = buildTmdbEpisodes(id, title, altTitles, year, details.seasons)
+            val episodes = buildTmdbEpisodes(id, title, altTitles, esAltTitles, spainAltTitles, year, details.seasons)
             newTvSeriesLoadResponse(title, url, type, episodes = episodes) {
                 this.posterUrl = poster
                 this.backgroundPosterUrl = backdrop
@@ -3470,6 +3581,8 @@ class CatalogoGeneralProvider(
         id: Int,
         title: String,
         altTitles: List<String>,
+        esAltTitles: List<String>,
+        spainAltTitles: List<String>,
         year: Int?,
         seasons: List<GeneralSeason>?,
     ): List<Episode> {
@@ -3478,57 +3591,95 @@ class CatalogoGeneralProvider(
             .sortedBy { it.seasonNumber }
 
         val cacheSeasonsInRam = validSeasons.size <= 6
-        val fetched = mutableListOf<Pair<Int, List<GeneralTvEpisode>>>()
-        for (chunk in validSeasons.chunked(4)) {
-            val part = chunk.amap { season ->
-                val seasonNumber = season.seasonNumber ?: return@amap emptyList<Pair<Int, List<GeneralTvEpisode>>>()
-                val episodes = try {
-                    parseJson<GeneralSeasonDetails>(
-                        tmdbGet(
-                            "/tv/$id/season/$seasonNumber",
-                            cacheOnDisk = true,
-                            cacheInRam = cacheSeasonsInRam,
-                        )
-                    ).episodes.orEmpty()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logError(e)
-                    emptyList()
+        val fetchedBySeason = Collections.synchronizedMap(HashMap<Int, List<GeneralTvEpisode>>())
+        withTimeoutOrNull(tmdbEpisodesDeadlineMs) {
+            for (chunk in validSeasons.chunked(4)) {
+                chunk.amap { season ->
+                    val seasonNumber = season.seasonNumber ?: return@amap
+                    val episodes = try {
+                        withTimeoutOrNull(tmdbSeasonTimeoutMs) {
+                            parseJson<GeneralSeasonDetails>(
+                                tmdbGet(
+                                    "/tv/$id/season/$seasonNumber",
+                                    cacheOnDisk = true,
+                                    cacheInRam = cacheSeasonsInRam,
+                                )
+                            ).episodes.orEmpty()
+                        }.orEmpty()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        logError(e)
+                        emptyList()
+                    }
+                    if (episodes.isNotEmpty()) {
+                        fetchedBySeason[seasonNumber] = episodes.sortedBy { it.episodeNumber ?: 0 }
+                    }
                 }
-                listOf(seasonNumber to episodes.sortedBy { it.episodeNumber ?: 0 })
-            }.flatten()
-            fetched.addAll(part)
+            }
         }
 
         val storedAlts = altTitles.takeIf { it.isNotEmpty() }
+        val storedEsAlts = esAltTitles.takeIf { it.isNotEmpty() }
+        val storedSpainAlts = spainAltTitles.takeIf { it.isNotEmpty() }
         val out = mutableListOf<Episode>()
         var index = 0
-        for ((seasonNumber, episodes) in fetched) {
-            for (raw in episodes) {
-                val episodeNumber = raw.episodeNumber ?: continue
-                @Suppress("DEPRECATION_ERROR")
-                out.add(
-                    Episode(
-                        data = GeneralDeferredData(
-                            title = title,
-                            altTitles = storedAlts,
-                            year = year,
-                            isTv = true,
+        for (season in validSeasons) {
+            val seasonNumber = season.seasonNumber ?: continue
+            val episodes = fetchedBySeason[seasonNumber].orEmpty()
+            if (episodes.isNotEmpty()) {
+                for (raw in episodes) {
+                    val episodeNumber = raw.episodeNumber ?: continue
+                    @Suppress("DEPRECATION_ERROR")
+                    out.add(
+                        Episode(
+                            data = GeneralDeferredData(
+                                title = title,
+                                altTitles = storedAlts,
+                                esAltTitles = storedEsAlts,
+                                spainAltTitles = storedSpainAlts,
+                                year = year,
+                                isTv = true,
+                                season = seasonNumber,
+                                episode = episodeNumber,
+                                index = index,
+                            ).toJson(),
+                            name = raw.name?.takeIf { it.isNotBlank() } ?: "Episodio $episodeNumber",
                             season = seasonNumber,
                             episode = episodeNumber,
-                            index = index,
-                        ).toJson(),
-                        name = raw.name?.takeIf { it.isNotBlank() } ?: "Episodio $episodeNumber",
-                        season = seasonNumber,
-                        episode = episodeNumber,
-                        posterUrl = getImageUrl(raw.stillPath, "w300"),
-                        description = raw.overview?.takeIf { it.isNotBlank() },
-                        date = isoDateToMillis(raw.airDate),
-                        runTime = raw.runtime?.let { it * 60 },
+                            posterUrl = getImageUrl(raw.stillPath, "w300"),
+                            description = raw.overview?.takeIf { it.isNotBlank() },
+                            date = isoDateToMillis(raw.airDate),
+                            runTime = raw.runtime,
+                        )
                     )
-                )
-                index++
+                    index++
+                }
+            } else {
+                // Respaldo con episode_count si la petición de esta temporada superó el tiempo límite
+                val count = (season.episodeCount ?: 0).coerceAtMost(60)
+                for (epNum in 1..count) {
+                    @Suppress("DEPRECATION_ERROR")
+                    out.add(
+                        Episode(
+                            data = GeneralDeferredData(
+                                title = title,
+                                altTitles = storedAlts,
+                                esAltTitles = storedEsAlts,
+                                spainAltTitles = storedSpainAlts,
+                                year = year,
+                                isTv = true,
+                                season = seasonNumber,
+                                episode = epNum,
+                                index = index,
+                            ).toJson(),
+                            name = "Episodio $epNum",
+                            season = seasonNumber,
+                            episode = epNum,
+                        )
+                    )
+                    index++
+                }
             }
         }
         return out
@@ -3756,7 +3907,7 @@ class CatalogoGeneralProvider(
                         }
                     } else {
                         // Estrenos recientes (< 180 días): priorizar tradicionales; OKRu solo entra
-                        // si los tradicionales no entregaron enlaces latinos sólidos (ej. solo subtitulado o DoodStream).
+                        // si los tradicionales no entregaron enlaces latinos sólidos (ej. solo subtitulado o <360p).
                         val primaryLinks = Collections.synchronizedList(mutableListOf<ExtractorLink>())
                         val primaryCb: (ExtractorLink) -> Unit = { link ->
                             primaryLinks.add(link)
@@ -3798,7 +3949,7 @@ class CatalogoGeneralProvider(
                                 it.isStrict && !it.isLastResort && it.maxQuality >= okRuMinSatisfactoryQuality
                             }
                             if (linksFound.get()) {
-                                // Tradicionales solo dieron subtitulado/castellano/<360p/DoodStream: sumar OKRu Latino 720p+
+                                // Tradicionales solo dieron subtitulado/castellano/<360p: sumar OKRu Latino 720p+
                                 strictHdRecent.forEach { entry ->
                                     entry.subs.forEach(subtitleCallback)
                                     entry.links.forEach(wrappedCallback)
@@ -3836,6 +3987,18 @@ class CatalogoGeneralProvider(
             return play(listOf(source))
         }
         return false
+    }
+
+    private fun extractAnimeEpisodes(anime: AnimeLoadResponse): List<List<Episode>> {
+        val out = mutableListOf<List<Episode>>()
+        anime.episodes[DubStatus.Dubbed]?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
+        anime.episodes[DubStatus.Subbed]?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
+        anime.episodes.forEach { (status, eps) ->
+            if (status != DubStatus.Dubbed && status != DubStatus.Subbed && eps.isNotEmpty()) {
+                out.add(eps)
+            }
+        }
+        return out
     }
 
     private fun pickEpisode(
@@ -3889,7 +4052,7 @@ class CatalogoGeneralProvider(
         val combinedAlts = if (!deferred.isTv) {
             (esAlts.take(1) + spainAlts.take(1) + enAlts.take(1) + esAlts.drop(1) + spainAlts.drop(1) + enAlts.drop(1)).distinct()
         } else {
-            enAlts
+            (enAlts.take(1) + esAlts.take(1) + spainAlts.take(1) + enAlts.drop(1) + esAlts.drop(1) + spainAlts.drop(1)).distinct()
         }
 
         val matches = findMatches(
@@ -3908,6 +4071,10 @@ class CatalogoGeneralProvider(
             return matches.flatMap { match ->
                 when (val loaded = match.loaded) {
                     is MovieLoadResponse -> listOf(GeneralCrossSource(match.providerName, loaded.dataUrl))
+                    is AnimeLoadResponse -> extractAnimeEpisodes(loaded)
+                        .mapNotNull { it.firstOrNull() }
+                        .distinctBy { it.data }
+                        .map { GeneralCrossSource(match.providerName, it.data) }
                     else -> emptyList()
                 }
             }
@@ -3922,6 +4089,14 @@ class CatalogoGeneralProvider(
                     pickEpisode(loaded.episodes, season, episode, absolute, match.seasonSpecific)
                         ?.let { listOf(GeneralCrossSource(match.providerName, it.data)) }
                         ?: emptyList()
+                }
+                is AnimeLoadResponse -> {
+                    extractAnimeEpisodes(loaded)
+                        .mapNotNull { eps ->
+                            pickEpisode(eps, season, episode, absolute, match.seasonSpecific)
+                        }
+                        .distinctBy { it.data }
+                        .map { GeneralCrossSource(match.providerName, it.data) }
                 }
                 else -> emptyList()
             }
@@ -3974,14 +4149,17 @@ class CatalogoGeneralProvider(
             return body
         }
 
-        val body = app.get(
+        val response = app.get(
             url = "$apiBase$path",
             params = buildMap {
                 put("api_key", apiKey)
                 put("language", "es-MX")
                 putAll(params)
             },
-        ).text
+        )
+        if (response.code !in 200..299) return "{}"
+        val body = response.text
+        if (!body.trimStart().startsWith("{")) return "{}"
         if (cacheInRam) putTmdbRamCache(key, body, now)
         if (cacheOnDisk) writeCacheFile(key, body)
         return body
