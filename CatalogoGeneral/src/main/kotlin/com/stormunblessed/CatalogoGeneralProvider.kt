@@ -463,7 +463,7 @@ class CatalogoGeneralProvider(
     private val okRuMaxCandidatesToLoad = 6
     private val okRuMaxMatches = 3
     private val okRuMinSatisfactoryQuality = 720
-    private val okRuRecentReleaseDays = 180L
+    private val okRuRecentReleaseDays = 365L
 
     private val okRuCyrillicRegex = Regex("""[\u0400-\u04FF]""")
     private val okRuFileExtRegex = Regex("""\.(?:mp4|mkv|avi|mov|wmv|flv|webm)\b""", RegexOption.IGNORE_CASE)
@@ -690,21 +690,17 @@ class CatalogoGeneralProvider(
     private val dubbedTagRegex = Regex("""\b(?:doblado|doblada|doblaje|dub|dubbed|castellano)\b""", RegexOption.IGNORE_CASE)
     private val subbedTagRegex = Regex("""\b(?:sub\s+espanol|subtitulado|subtitulada|subbed|sub)\b""", RegexOption.IGNORE_CASE)
     private val primaryNonLatinoRegex = Regex(
-        """\b(?:sub\s*espanol|sub\s*esp|subesp|subtitul\w*|subbed|subs|subt|sub|vose|legendado|castellano|espana|spain|iberico|es\s+es|ingles|english|eng)\b""",
+        """\b(?:sub\s*espanol|sub\s*esp|subesp|subtitul\w*|subtitled|subbed|subs|subt|sub|vose|vos|legendado|castellano|espana|spain|iberico|es\s+es|ingles|english|eng)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val primarySpainOnlyRegex = Regex("""\b(?:espanol|esp)\b""", RegexOption.IGNORE_CASE)
-    private val primaryFlakyMirrorRegex = Regex(
-        """(?:\bdood(?:stream)?|doodstream|ds2play|d000+d|myvidplay|doply|vidply)""",
-        RegexOption.IGNORE_CASE,
-    )
     private val flakyLinkProbeTimeoutMs = 3_500L
     private val minDirectMovieBytes = 25L * 1024L * 1024L
     private val contentRangeTotalRegex = Regex("""/\s*(\d+)\s*$""")
 
     private fun cleanSourceLabel(link: ExtractorLink): String {
         return stripAccents("${link.source} ${link.name}")
-            .replace(Regex("""[_\-\[\]():/|]+"""), " ")
+            .replace(Regex("""[_\-\[\]():/|.]+"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
     }
@@ -722,10 +718,25 @@ class CatalogoGeneralProvider(
         return true
     }
 
-    private fun isPrimaryFlakyMirror(link: ExtractorLink): Boolean {
-        val clean = cleanSourceLabel(link)
-        return primaryFlakyMirrorRegex.containsMatchIn(clean) ||
-            primaryFlakyMirrorRegex.containsMatchIn(link.url)
+    private fun matchesAnyServerToken(normalizedText: String, tokens: List<String>): Boolean {
+        if (tokens.isEmpty() || normalizedText.isBlank()) return false
+        return tokens.any { token ->
+            Regex("""\b${Regex.escape(token)}""").containsMatchIn(normalizedText)
+        }
+    }
+
+    private fun isPrimaryVipHost(link: ExtractorLink, vipTokens: List<String>): Boolean {
+        if (vipTokens.isEmpty()) return false
+        val cleanLabel = CatalogoSourceFilter.normalizeServerToken("${link.source} ${link.name}")
+        return matchesAnyServerToken(cleanLabel, vipTokens)
+    }
+
+    private fun isPrimaryProbeHost(link: ExtractorLink, probeTokens: List<String>): Boolean {
+        if (probeTokens.isEmpty()) return false
+        val cleanLabel = CatalogoSourceFilter.normalizeServerToken("${link.source} ${link.name}")
+        if (matchesAnyServerToken(cleanLabel, probeTokens)) return true
+        val cleanUrl = CatalogoSourceFilter.normalizeServerToken(link.url)
+        return matchesAnyServerToken(cleanUrl, probeTokens)
     }
 
     private fun parseProbeTotalBytes(code: Int, contentRange: String?, contentLength: String?): Long? {
@@ -846,45 +857,60 @@ class CatalogoGeneralProvider(
     }
 
     private data class PrimaryEvalResult(
-        val validLinksToEmit: List<ExtractorLink>,
-        val hasSolidNonFlakyLatino: Boolean,
-        val hasAliveFlakyLatino: Boolean,
-    )
+        val vipLinks: List<ExtractorLink>,
+        val aliveProbeLinks: List<ExtractorLink>,
+        val otherLinks: List<ExtractorLink>,
+        val hasOtherLatino: Boolean,
+    ) {
+        val hasVipLatino: Boolean get() = vipLinks.isNotEmpty()
+        val hasAliveProbeLatino: Boolean get() = aliveProbeLinks.isNotEmpty()
+    }
 
     private suspend fun evaluatePrimaryLinks(links: List<ExtractorLink>): PrimaryEvalResult {
+        val vipTokens = filter.vipServers()
+        val probeTokens = filter.probeServers()
+
+        // Paso 1: filtrar siempre por idioma y calidad (>= 360p). Enlaces con Subtitulado,
+        // Subtítulos, Castellano, Inglés o Español sin Latino nunca pasan de aquí.
         val latinoCandidates = links.filter { isPrimaryLatinoCandidate(it) }
-        val nonFlakyLatino = latinoCandidates.filterNot { isPrimaryFlakyMirror(it) }
-        if (nonFlakyLatino.isNotEmpty()) {
+        val vipLatino = latinoCandidates.filter { isPrimaryVipHost(it, vipTokens) }
+        if (vipLatino.isNotEmpty()) {
+            val vipSet = vipLatino.toSet()
             return PrimaryEvalResult(
-                validLinksToEmit = links,
-                hasSolidNonFlakyLatino = true,
-                hasAliveFlakyLatino = false,
+                vipLinks = vipLatino,
+                aliveProbeLinks = emptyList(),
+                otherLinks = links.filterNot { it in vipSet },
+                hasOtherLatino = false,
             )
         }
 
-        // Solo hay DoodStream en latino (o ninguno): probar cada DoodStream y eliminar los caídos
-        val flakyLatino = latinoCandidates.filter { isPrimaryFlakyMirror(it) }
-        if (flakyLatino.isEmpty()) {
-            return PrimaryEvalResult(
-                validLinksToEmit = links,
-                hasSolidNonFlakyLatino = false,
-                hasAliveFlakyLatino = false,
-            )
+        // Paso 2: sin VIP latino válido, verificar con sonda los servidores configurados y descartar los caídos
+        val probeLatino = latinoCandidates.filter { isPrimaryProbeHost(it, probeTokens) }
+        val otherLatino = latinoCandidates.filterNot { isPrimaryProbeHost(it, probeTokens) }
+
+        val probeResults = if (probeLatino.isNotEmpty()) {
+            probeLatino.take(3).amap { link ->
+                link.url to probeVideoLinkAlive(link)
+            }.toMap()
+        } else {
+            emptyMap()
         }
 
-        val probeResults = flakyLatino.take(3).amap { link ->
-            link.url to probeVideoLinkAlive(link)
-        }.toMap()
-
+        val probeLatinoSet = probeLatino.toSet()
+        val aliveProbeLinks = probeLatino.filter { probeResults[it.url] == true }
+        val aliveProbeSet = aliveProbeLinks.toSet()
         val cleanedLinks = links.filter { link ->
-            !isPrimaryFlakyMirror(link) || probeResults[link.url] == true
+            link !in probeLatinoSet || probeResults[link.url] == true
         }
-        val anyFlakyAlive = probeResults.values.any { it }
+        val otherLatinoSet = otherLatino.toSet()
+        val orderedOtherLinks = otherLatino.filter { it in cleanedLinks } +
+            cleanedLinks.filterNot { it in aliveProbeSet || it in otherLatinoSet }
 
         return PrimaryEvalResult(
-            validLinksToEmit = cleanedLinks,
-            hasSolidNonFlakyLatino = false,
-            hasAliveFlakyLatino = anyFlakyAlive,
+            vipLinks = emptyList(),
+            aliveProbeLinks = aliveProbeLinks,
+            otherLinks = orderedOtherLinks,
+            hasOtherLatino = otherLatino.isNotEmpty(),
         )
     }
 
@@ -1188,10 +1214,14 @@ class CatalogoGeneralProvider(
         return cyrillicCount <= 3 && cyrillicCount * 2 <= letterCount
     }
 
-    private fun isRecentRelease(releaseDate: String?): Boolean {
-        val releaseMs = isoDateToMillis(releaseDate) ?: return false
-        val ageDays = (System.currentTimeMillis() - releaseMs) / (24L * 60L * 60L * 1000L)
-        return ageDays < okRuRecentReleaseDays
+    private fun isRecentRelease(releaseDate: String?, year: Int? = null): Boolean {
+        val releaseMs = isoDateToMillis(releaseDate)
+        if (releaseMs != null) {
+            val ageDays = (System.currentTimeMillis() - releaseMs) / (24L * 60L * 60L * 1000L)
+            return ageDays < okRuRecentReleaseDays
+        }
+        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+        return year != null && year >= currentYear
     }
 
     private fun normalizeOkRuToken(token: String): String = when (token) {
@@ -3996,7 +4026,7 @@ class CatalogoGeneralProvider(
             if (!deferred.isTv) {
                 val okApi = validApis.firstOrNull { it.isOkRuProvider() }
                 if (okApi != null) {
-                    val recentRelease = isRecentRelease(deferred.releaseDate)
+                    val recentRelease = isRecentRelease(deferred.releaseDate, deferred.year)
                     var totalBlocked = 0
                     var totalSources = 0
 
@@ -4054,65 +4084,110 @@ class CatalogoGeneralProvider(
                         return Triple(snap, taggedOk.size - allowedOk.size, taggedOk.size)
                     }
 
-                    if (!recentRelease) {
-                        val okResult = resolveOkRuMovieSources(okApi, deferred, allowTrailingTsExt = true)
-                        val (okSnap, okBlocked, okTotal) = bufferOkRuSources(okResult)
-                        totalBlocked += okBlocked
-                        totalSources += okTotal
+                    // Ejecutar plugins tradicionales y OKRu en paralelo para películas de cualquier año:
+                    // 1. Servidores prioritarios (ajustes, por defecto Vidara/Voe) con audio latino válido:
+                    //    se emiten primero y cancelan OKRu.
+                    // 2. Servidores con sonda (ajustes, por defecto DoodStream) con audio latino válido y señal real:
+                    //    se emiten primero en cualquier año, con OKRu justo detrás como respaldo y el resto al final.
+                    // 3. Sin VIP ni sonda viva (ej. solo Streamwish, DoodStream caído o enlaces subtitulados):
+                    //    OKRu se emite primero y el resto al final.
+                    val primaryLinks = Collections.synchronizedList(mutableListOf<ExtractorLink>())
+                    val primaryCb: (ExtractorLink) -> Unit = { link ->
+                        primaryLinks.add(link)
+                    }
+                    val (primaryStats, okResultPair, primaryEval) = supervisorScope {
+                        val okJob = async {
+                            val res = resolveOkRuMovieSources(
+                                okApi,
+                                deferred,
+                                allowTrailingTsExt = !recentRelease,
+                                strictOnly = recentRelease,
+                            )
+                            res to bufferOkRuSources(res)
+                        }
+                        val primarySources = resolveSources(deferred)
+                        val pStats = if (primarySources.isNotEmpty()) {
+                            playBatch(primarySources, primaryCb)
+                        } else {
+                            0 to 0
+                        }
+                        val pSnap = synchronized(primaryLinks) { primaryLinks.toList() }
+                        val eval = evaluatePrimaryLinks(pSnap)
+                        if (eval.hasVipLatino) {
+                            okJob.cancel()
+                            val emptyOk = OkRuMovieResolution(emptyList(), emptyList()) to
+                                Triple(emptyList<BufferedOkSource>(), 0, 0)
+                            Triple(pStats, emptyOk, eval)
+                        } else {
+                            Triple(pStats, okJob.await(), eval)
+                        }
+                    }
 
-                        val strictHdSources = okSnap.filter {
+                    val (okRes, okStats) = okResultPair
+                    totalBlocked += primaryStats.first + okStats.second
+                    totalSources += primaryStats.second + okStats.third
+
+                    if (primaryEval.hasVipLatino) {
+                        primaryEval.vipLinks.forEach(wrappedCallback)
+                        primaryEval.otherLinks.forEach(wrappedCallback)
+                    } else if (primaryEval.hasAliveProbeLatino) {
+                        // Servidor con sonda vivo en latino (cualquier año): emitir primero,
+                        // dejar OKRu justo detrás como respaldo y emitir el resto al final.
+                        primaryEval.aliveProbeLinks.forEach(wrappedCallback)
+                        val okSnap = okStats.first
+                        val strictHd = okSnap.filter {
                             it.isStrict && !it.isLastResort && it.maxQuality >= okRuMinSatisfactoryQuality
                         }
-
-                        // Pasada 1 (latino confirmado, sin .ts) con 720p+: emitir y terminar en modo cascada
-                        if (strictHdSources.isNotEmpty()) {
-                            strictHdSources.forEach { entry ->
-                                entry.subs.forEach(subtitleCallback)
-                                entry.links.forEach(wrappedCallback)
-                            }
-                            return true
-                        }
-
-                        // Sin 720p+ confirmado en Pasada 1: consultar plugins tradicionales y evaluar latino real antes de emitir
-                        val fallbackLinks = Collections.synchronizedList(mutableListOf<ExtractorLink>())
-                        val fallbackCb: (ExtractorLink) -> Unit = { link ->
-                            fallbackLinks.add(link)
-                        }
-                        val fallbackSources = resolveSources(deferred)
-                        if (fallbackSources.isNotEmpty()) {
-                            val (b, t) = playBatch(fallbackSources, fallbackCb)
-                            totalBlocked += b
-                            totalSources += t
-                        }
-
-                        val fallbackSnap = synchronized(fallbackLinks) { fallbackLinks.toList() }
-                        val fallbackEval = evaluatePrimaryLinks(fallbackSnap)
-
-                        if (fallbackEval.hasSolidNonFlakyLatino) {
-                            fallbackEval.validLinksToEmit.forEach(wrappedCallback)
-                            okSnap.filter {
-                                !it.isStrict && !it.isLastResort && it.maxQuality >= okRuMinSatisfactoryQuality
-                            }.forEach { entry ->
-                                entry.subs.forEach(subtitleCallback)
-                                entry.links.forEach(wrappedCallback)
-                            }
+                        val okBackup = if (strictHd.isNotEmpty()) {
+                            strictHd.sortedByDescending { it.maxQuality }
                         } else {
-                            // Sin latino sólido y estable (vacío, solo subtitulado, español sin latino o solo DoodStream):
-                            // liberar OKRu limpio primero (y .ts si no hubo nada), luego los enlaces filtrados.
-                            val okToEmit = okSnap.sortedWith(
+                            okSnap.sortedWith(
                                 compareBy<BufferedOkSource> { it.isLastResort }
                                     .thenByDescending { it.isStrict }
                                     .thenByDescending { it.maxQuality }
                             )
-                            okToEmit.forEach { entry ->
-                                entry.subs.forEach(subtitleCallback)
-                                entry.links.forEach(wrappedCallback)
-                            }
-                            if (!fallbackEval.hasAliveFlakyLatino && okToEmit.isEmpty() && okResult.lastResortSources.isNotEmpty()) {
+                        }
+                        okBackup.forEach { entry ->
+                            entry.subs.forEach(subtitleCallback)
+                            entry.links.forEach(wrappedCallback)
+                        }
+                        primaryEval.otherLinks.forEach(wrappedCallback)
+                    } else {
+                        // Sin VIP latino ni servidor con sonda vivo: priorizar OKRu limpio
+                        val okSnap = okStats.first
+                        val strictHd = okSnap.filter {
+                            it.isStrict && !it.isLastResort && it.maxQuality >= okRuMinSatisfactoryQuality
+                        }
+                        val okToEmit = if (strictHd.isNotEmpty()) {
+                            strictHd.sortedByDescending { it.maxQuality }
+                        } else {
+                            okSnap.sortedWith(
+                                compareBy<BufferedOkSource> { it.isLastResort }
+                                    .thenByDescending { it.isStrict }
+                                    .thenByDescending { it.maxQuality }
+                            )
+                        }
+                        okToEmit.forEach { entry ->
+                            entry.subs.forEach(subtitleCallback)
+                            entry.links.forEach(wrappedCallback)
+                        }
+
+                        if (okToEmit.isEmpty() && !primaryEval.hasOtherLatino) {
+                            if (recentRelease) {
+                                // En estrenos sin enlaces latinos en plugins ni en Pasada 1 de OKRu: probar Pasada 2
+                                val okFallback = resolveOkRuMovieSources(okApi, deferred, allowTrailingTsExt = false)
+                                val fallbackOkList = okFallback.strictSources + okFallback.flexibleSources
+                                if (fallbackOkList.isNotEmpty()) {
+                                    val (b, t) = playBatch(fallbackOkList, wrappedCallback)
+                                    totalBlocked += b
+                                    totalSources += t
+                                }
+                            } else if (okRes.lastResortSources.isNotEmpty()) {
+                                // En películas más antiguas sin nada más: último recurso .ts
                                 val lastResortOnly = OkRuMovieResolution(
                                     strictSources = emptyList(),
                                     flexibleSources = emptyList(),
-                                    lastResortSources = okResult.lastResortSources,
+                                    lastResortSources = okRes.lastResortSources,
                                 )
                                 val (tsSnap, tsBlocked, tsTotal) = bufferOkRuSources(lastResortOnly, includeLastResort = true)
                                 totalBlocked += tsBlocked
@@ -4122,74 +4197,10 @@ class CatalogoGeneralProvider(
                                     entry.links.forEach(wrappedCallback)
                                 }
                             }
-                            fallbackEval.validLinksToEmit.forEach(wrappedCallback)
                         }
-                    } else {
-                        // Estrenos recientes (< 180 días): priorizar tradicionales; OKRu se mantiene activo
-                        // si no hubo latino sólido y estable (ej. solo subtitulado, español sin latino o solo DoodStream).
-                        val primaryLinks = Collections.synchronizedList(mutableListOf<ExtractorLink>())
-                        val primaryCb: (ExtractorLink) -> Unit = { link ->
-                            primaryLinks.add(link)
-                        }
-                        val (primaryStats, strictOkStats, primaryEval) = supervisorScope {
-                            val okStrictJob = async {
-                                val res = resolveOkRuMovieSources(
-                                    okApi,
-                                    deferred,
-                                    allowTrailingTsExt = false,
-                                    strictOnly = true,
-                                )
-                                bufferOkRuSources(res)
-                            }
-                            val primarySources = resolveSources(deferred)
-                            val pStats = if (primarySources.isNotEmpty()) {
-                                playBatch(primarySources, primaryCb)
-                            } else {
-                                0 to 0
-                            }
-                            val pSnap = synchronized(primaryLinks) { primaryLinks.toList() }
-                            val eval = evaluatePrimaryLinks(pSnap)
-                            if (eval.hasSolidNonFlakyLatino) {
-                                // Ya hay buenos enlaces latinos estables en los plugins de respaldo: cancelar OKRu y omitirlo
-                                okStrictJob.cancel()
-                                Triple(pStats, Triple(emptyList<BufferedOkSource>(), 0, 0), eval)
-                            } else {
-                                Triple(pStats, okStrictJob.await(), eval)
-                            }
-                        }
-                        totalBlocked += primaryStats.first + strictOkStats.second
-                        totalSources += primaryStats.second + strictOkStats.third
 
-                        if (primaryEval.hasSolidNonFlakyLatino) {
-                            primaryEval.validLinksToEmit.forEach(wrappedCallback)
-                        } else {
-                            val strictOkSnap = strictOkStats.first
-                            val strictHdRecent = strictOkSnap.filter {
-                                it.isStrict && !it.isLastResort && it.maxQuality >= okRuMinSatisfactoryQuality
-                            }
-                            if (strictHdRecent.isNotEmpty()) {
-                                strictHdRecent.forEach { entry ->
-                                    entry.subs.forEach(subtitleCallback)
-                                    entry.links.forEach(wrappedCallback)
-                                }
-                            } else if (strictOkSnap.isNotEmpty()) {
-                                strictOkSnap.sortedByDescending { it.maxQuality }.forEach { entry ->
-                                    entry.subs.forEach(subtitleCallback)
-                                    entry.links.forEach(wrappedCallback)
-                                }
-                            } else if (!primaryEval.hasAliveFlakyLatino) {
-                                // Sin enlaces latinos vivos en tradicionales ni en Pasada 1 de OKRu: probar Pasada 2
-                                val okFallback = resolveOkRuMovieSources(okApi, deferred, allowTrailingTsExt = false)
-                                val fallbackOkList = okFallback.strictSources + okFallback.flexibleSources
-                                if (fallbackOkList.isNotEmpty()) {
-                                    val (b, t) = playBatch(fallbackOkList, wrappedCallback)
-                                    totalBlocked += b
-                                    totalSources += t
-                                }
-                            }
-                            // Emitir al final los enlaces primarios que sobrevivieron (DoodStream caído ya fue descartado)
-                            primaryEval.validLinksToEmit.forEach(wrappedCallback)
-                        }
+                        // Emitir al final los enlaces restantes (servidores con sonda caídos ya fueron descartados)
+                        primaryEval.otherLinks.forEach(wrappedCallback)
                     }
 
                     val found = linksFound.get()
