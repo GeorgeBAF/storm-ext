@@ -229,25 +229,48 @@ class CatalogoGeneralProvider(
         private const val HELP_CARD_ID = -1
         private const val HELP_DATA_TOKEN = "__catalogo_general_help__"
 
-        val SEARCH_HELP_TEXT = """
-            Empieza con / en el buscador para abrir categorías completas en cuadrícula o combinar filtros en cualquier orden. Sin tipo, busca solo películas.
+        /** Cambia a true cuando quieras volver a mostrar series en inicio y buscadores. */
+        private const val INCLUDE_TV_SERIES = false
 
-            • Atajos de inicio: /estrenos, /tendencias, /especial, /clasicos, /mejores, /series, /animacion
-            • Tipos: peli, serie (combinables: /peli serie terror)
-            • Orden: popularidad por defecto; agrega top para mejor nota
-            • Años: 2024, 2015-2020, 2000s, 2010s
-            • Actores: escribe el nombre junto a los filtros (/keanu reeves accion)
-            • Géneros: accion, aventura, animacion, comedia, crimen, documental, drama, familia, infantil, fantasia, historia, terror, musica, misterio, romance, scifi, thriller, guerra, western, reality, telenovela
+        val SEARCH_HELP_TEXT = if (INCLUDE_TV_SERIES) {
+            """
+                Empieza con / en el buscador para abrir categorías completas en cuadrícula o combinar filtros en cualquier orden. Sin tipo, busca solo películas.
 
-            Ejemplos:
-            /clasicos
-            /estrenos
-            /accion scifi
-            /terror 2024
-            /comedia 2010s top
-            /peli serie crimen
-            /leonardo dicaprio drama 2010-2020
-        """.trimIndent()
+                • Atajos de inicio: /estrenos, /tendencias, /especial, /clasicos, /mejores, /series, /animacion
+                • Tipos: peli, serie (combinables: /peli serie terror)
+                • Orden: popularidad por defecto; agrega top para mejor nota
+                • Años: 2024, 2015-2020, 2000s, 2010s
+                • Actores: escribe el nombre junto a los filtros (/keanu reeves accion)
+                • Géneros: accion, aventura, animacion, comedia, crimen, documental, drama, familia, infantil, fantasia, historia, terror, musica, misterio, romance, scifi, thriller, guerra, western, reality, telenovela
+
+                Ejemplos:
+                /clasicos
+                /estrenos
+                /accion scifi
+                /terror 2024
+                /comedia 2010s top
+                /peli serie crimen
+                /leonardo dicaprio drama 2010-2020
+            """.trimIndent()
+        } else {
+            """
+                Empieza con / en el buscador para abrir categorías completas de películas en cuadrícula o combinar filtros en cualquier orden.
+
+                • Atajos de inicio: /estrenos, /tendencias, /especial, /clasicos, /mejores, /animacion
+                • Orden: popularidad por defecto; agrega top para mejor nota
+                • Años: 2024, 2015-2020, 2000s, 2010s
+                • Actores: escribe el nombre junto a los filtros (/keanu reeves accion)
+                • Géneros: accion, aventura, animacion, comedia, crimen, documental, drama, familia, infantil, fantasia, historia, terror, musica, misterio, romance, scifi, thriller, guerra, western
+
+                Ejemplos:
+                /clasicos
+                /estrenos
+                /accion scifi
+                /terror 2024
+                /comedia 2010s top
+                /leonardo dicaprio drama 2010-2020
+            """.trimIndent()
+        }
     }
 
     override var name = "Catálogo General"
@@ -255,10 +278,16 @@ class CatalogoGeneralProvider(
     override val apiName = "Catálogo General"
     override val providerType = ProviderType.MetaProvider
     override val useMetaLoadResponse = false
-    override val supportedTypes = setOf(
-        TvType.Movie,
-        TvType.TvSeries,
-    )
+    override val supportedTypes = if (INCLUDE_TV_SERIES) {
+        setOf(
+            TvType.Movie,
+            TvType.TvSeries,
+        )
+    } else {
+        setOf(
+            TvType.Movie,
+        )
+    }
     override val hasMainPage = true
 
     override val getMainPageTimeoutMs: Long? = 20_000L
@@ -2059,14 +2088,6 @@ class CatalogoGeneralProvider(
         "with_watch_monetization_types" to "flatrate|rent|buy",
     )
 
-    private fun hasAtLeastTwoWords(title: String): Boolean {
-        val cleaned = stripAccents(title)
-            .replace(Regex("""\s*\(?\d{4}\)?\s*$"""), "")
-            .lowercase(Locale.US)
-        val words = Regex("""[a-z0-9]+""").findAll(cleaned).map { it.value }.toList()
-        return words.size >= 2
-    }
-
     private fun rowResults(raw: List<TmdbGeneralResult>): List<TmdbGeneralResult> =
         raw.distinctBy { "${it.isTv}-${it.id ?: it.displayTitle}" }.take(maxRowItems)
 
@@ -2378,24 +2399,26 @@ class CatalogoGeneralProvider(
         }
     }
 
-    override val mainPage = listOf(
-        mainPage("estrenos_digitales", "Estrenos Digitales", false),
-        mainPage("tendencias", "Tendencias de la Semana", false),
-        mainPage("especial_dinamico", "Especial del Día", false),
-        mainPage("mejor_calificadas_curadas", "Mejores Puntuadas", false),
-        mainPage("clasicos_populares", "Clásicos Populares", false),
-        mainPage("series_adictivas", "Series Adictivas", false),
-        mainPage("accion_r", "Acción Sin Censura", false),
-        mainPage("scifi_oscuro", "Sci-Fi Oscuro y Distopías", false),
-        mainPage("aventura_fantasia", "Aventura y Fantasía", false),
-        mainPage("guerreros", "Guerreros, Épicas y Guerras", false),
-        mainPage("thrillers_curados", "Thrillers y Giros Mentales", false),
-        mainPage("terror_r", "Terror", false),
-        mainPage("crimen_curado", "Mafia, Crimen y Bajo Mundo", false),
-        mainPage("comedia_r_curada", "Comedia", false),
-        mainPage("hechos_reales", "Basado en Hechos Reales", false),
-        mainPage("animacion_adulta", "Animación Adulta", false),
-    )
+    override val mainPage = buildList {
+        add(mainPage("estrenos_digitales", "Estrenos Digitales", false))
+        add(mainPage("tendencias", "Tendencias de la Semana", false))
+        add(mainPage("especial_dinamico", "Especial del Día", false))
+        add(mainPage("mejor_calificadas_curadas", "Mejores Puntuadas", false))
+        add(mainPage("clasicos_populares", "Clásicos Populares", false))
+        if (INCLUDE_TV_SERIES) {
+            add(mainPage("series_adictivas", "Series Adictivas", false))
+        }
+        add(mainPage("accion_r", "Acción Sin Censura", false))
+        add(mainPage("scifi_oscuro", "Sci-Fi Oscuro y Distopías", false))
+        add(mainPage("aventura_fantasia", "Aventura y Fantasía", false))
+        add(mainPage("guerreros", "Guerreros, Épicas y Guerras", false))
+        add(mainPage("thrillers_curados", "Thrillers y Giros Mentales", false))
+        add(mainPage("terror_r", "Terror", false))
+        add(mainPage("crimen_curado", "Mafia, Crimen y Bajo Mundo", false))
+        add(mainPage("comedia_r_curada", "Comedia", false))
+        add(mainPage("hechos_reales", "Basado en Hechos Reales", false))
+        add(mainPage("animacion_adulta", "Animación Adulta", false))
+    }
 
     private data class MainPageRowResult(
         val title: String,
@@ -2403,29 +2426,31 @@ class CatalogoGeneralProvider(
         val hasNext: Boolean,
     )
 
-    private val mainPageShortcutAliases = mapOf(
-        "estrenos" to "estrenos_digitales",
-        "estreno" to "estrenos_digitales",
-        "estrenos digitales" to "estrenos_digitales",
-        "tendencias" to "tendencias",
-        "tendencia" to "tendencias",
-        "especial" to "especial_dinamico",
-        "especiales" to "especial_dinamico",
-        "especial del dia" to "especial_dinamico",
-        "mejores" to "mejor_calificadas_curadas",
-        "mejores puntuadas" to "mejor_calificadas_curadas",
-        "mejor puntuadas" to "mejor_calificadas_curadas",
-        "clasicos" to "clasicos_populares",
-        "clasico" to "clasicos_populares",
-        "clasicos populares" to "clasicos_populares",
-        "series" to "series_adictivas",
-        "series adictivas" to "series_adictivas",
-        "animacion" to "animacion_adulta",
-        "animacion adulta" to "animacion_adulta",
-        "guerreros" to "guerreros",
-        "hechos reales" to "hechos_reales",
-        "reales" to "hechos_reales",
-    )
+    private val mainPageShortcutAliases = buildMap {
+        put("estrenos", "estrenos_digitales")
+        put("estreno", "estrenos_digitales")
+        put("estrenos digitales", "estrenos_digitales")
+        put("tendencias", "tendencias")
+        put("tendencia", "tendencias")
+        put("especial", "especial_dinamico")
+        put("especiales", "especial_dinamico")
+        put("especial del dia", "especial_dinamico")
+        put("mejores", "mejor_calificadas_curadas")
+        put("mejores puntuadas", "mejor_calificadas_curadas")
+        put("mejor puntuadas", "mejor_calificadas_curadas")
+        put("clasicos", "clasicos_populares")
+        put("clasico", "clasicos_populares")
+        put("clasicos populares", "clasicos_populares")
+        if (INCLUDE_TV_SERIES) {
+            put("series", "series_adictivas")
+            put("series adictivas", "series_adictivas")
+        }
+        put("animacion", "animacion_adulta")
+        put("animacion adulta", "animacion_adulta")
+        put("guerreros", "guerreros")
+        put("hechos reales", "hechos_reales")
+        put("reales", "hechos_reales")
+    }
 
     private suspend fun loadMainPageRow(
         key: String,
@@ -2452,8 +2477,8 @@ class CatalogoGeneralProvider(
                 )
             )
 
-            "tendencias" -> bothRows(
-                {
+            "tendencias" -> {
+                val moviesQuery: suspend () -> List<TmdbGeneralResult> = {
                     tmdbDiscover(
                         "/discover/movie",
                         page,
@@ -2465,23 +2490,30 @@ class CatalogoGeneralProvider(
                             "vote_count.gte" to "100",
                         )
                     )
-                },
-                {
-                    tmdbDiscover(
-                        "/discover/tv",
-                        page,
-                        mapOf(
-                            "sort_by" to "popularity.desc",
-                            "watch_region" to "MX",
-                            "with_watch_monetization_types" to "flatrate",
-                            "first_air_date.gte" to "2005-01-01",
-                            "first_air_date.lte" to daysAgoIso(1),
-                            "without_genres" to "10762,99",
-                            "vote_count.gte" to "80",
-                        )
+                }
+                if (INCLUDE_TV_SERIES) {
+                    bothRows(
+                        moviesQuery,
+                        {
+                            tmdbDiscover(
+                                "/discover/tv",
+                                page,
+                                mapOf(
+                                    "sort_by" to "popularity.desc",
+                                    "watch_region" to "MX",
+                                    "with_watch_monetization_types" to "flatrate",
+                                    "first_air_date.gte" to "2005-01-01",
+                                    "first_air_date.lte" to daysAgoIso(1),
+                                    "without_genres" to "10762,99",
+                                    "vote_count.gte" to "80",
+                                )
+                            )
+                        },
                     )
-                },
-            )
+                } else {
+                    moviesQuery()
+                }
+            }
 
             "especial_dinamico" -> {
                 val theme = currentSpecialTheme(recentMode)
@@ -2544,7 +2576,9 @@ class CatalogoGeneralProvider(
                 )
             }
 
-            "series_adictivas" -> if (recentMode) {
+            "series_adictivas" -> if (!INCLUDE_TV_SERIES) {
+                emptyList()
+            } else if (recentMode) {
                 tmdbDiscoverDaily(
                     "/discover/tv",
                     page,
@@ -2908,8 +2942,8 @@ class CatalogoGeneralProvider(
                 )
             }
 
-            "animacion_adulta" -> bothRows(
-                {
+            "animacion_adulta" -> {
+                val moviesQuery: suspend () -> List<TmdbGeneralResult> = {
                     tmdbDiscoverDaily(
                         "/discover/movie",
                         page,
@@ -2927,31 +2961,38 @@ class CatalogoGeneralProvider(
                         ),
                         maxCycles = if (recentMode) 2 else 3,
                     )
-                },
-                {
-                    tmdbDiscoverDaily(
-                        "/discover/tv",
-                        page,
-                        "${key}_tv_${if (recentMode) "pop" else "top"}",
-                        mapOf(
-                            "sort_by" to if (recentMode) "popularity.desc" else "vote_average.desc",
-                            "with_genres" to "16",
-                            "with_original_language" to "en",
-                            "without_genres" to "10762,10751,99",
-                            "first_air_date.gte" to "2005-01-01",
-                            "vote_count.gte" to if (recentMode) "150" else "300",
-                        ),
-                        maxCycles = if (recentMode) 2 else 3,
+                }
+                if (INCLUDE_TV_SERIES) {
+                    bothRows(
+                        moviesQuery,
+                        {
+                            tmdbDiscoverDaily(
+                                "/discover/tv",
+                                page,
+                                "${key}_tv_${if (recentMode) "pop" else "top"}",
+                                mapOf(
+                                    "sort_by" to if (recentMode) "popularity.desc" else "vote_average.desc",
+                                    "with_genres" to "16",
+                                    "with_original_language" to "en",
+                                    "without_genres" to "10762,10751,99",
+                                    "first_air_date.gte" to "2005-01-01",
+                                    "vote_count.gte" to if (recentMode) "150" else "300",
+                                ),
+                                maxCycles = if (recentMode) 2 else 3,
+                            )
+                        },
                     )
-                },
-            )
+                } else {
+                    moviesQuery()
+                }
+            }
 
             else -> emptyList()
         }
 
         val shouldShuffle = key != "estrenos_digitales" && key != "tendencias"
         val filteredRaw = raw.filter { item ->
-            !item.isAnime && (item.isTv || hasAtLeastTwoWords(item.displayTitle))
+            !item.isAnime && (INCLUDE_TV_SERIES || !item.isTv)
         }
         val ordered = rowResults(filteredRaw).let { if (shouldShuffle) it.slotShuffle(key, page) else it }
         val results = ordered.mapNotNull { it.toGeneralSearchResponse(horizontal) }
@@ -3156,7 +3197,11 @@ class CatalogoGeneralProvider(
         ) {
             this.comingSoon = true
             this.plot = SEARCH_HELP_TEXT
-            this.tags = listOf("Atajos", "Tipos", "Géneros", "Años", "Top", "Actores")
+            this.tags = if (INCLUDE_TV_SERIES) {
+                listOf("Atajos", "Tipos", "Géneros", "Años", "Top", "Actores")
+            } else {
+                listOf("Atajos", "Géneros", "Años", "Top", "Actores")
+            }
         }
     }
 
@@ -3238,6 +3283,9 @@ class CatalogoGeneralProvider(
             } else {
                 wantMovie = true
             }
+        }
+        if (!INCLUDE_TV_SERIES) {
+            wantTv = false
         }
 
         return ParsedSearch(
@@ -3490,6 +3538,9 @@ class CatalogoGeneralProvider(
 
     private suspend fun executeFilteredSearch(rawBody: String, page: Int): SearchResponseList? {
         val parsed = parseFilteredSearch(rawBody) ?: return emptyList<SearchResponse>().toNewSearchResponseList()
+        if (!parsed.wantMovie && !parsed.wantTv) {
+            return emptyList<SearchResponse>().toNewSearchResponseList()
+        }
 
         val personId = parsed.actorQuery?.let { query ->
             resolvePersonId(query) ?: return emptyList<SearchResponse>().toNewSearchResponseList()
@@ -3508,7 +3559,7 @@ class CatalogoGeneralProvider(
                     }
                 )
             }
-            if (parsed.wantTv) {
+            if (parsed.wantTv && INCLUDE_TV_SERIES) {
                 tasks.add(
                     async {
                         safeRow {
@@ -3555,6 +3606,7 @@ class CatalogoGeneralProvider(
     ): List<TmdbGeneralResult> {
         val candidates = raw.filter {
             it.mediaType != "person" &&
+                (INCLUDE_TV_SERIES || !it.isTv) &&
                 !it.isAnime &&
                 it.id != null &&
                 it.displayTitle.isNotBlank()
@@ -3717,9 +3769,10 @@ class CatalogoGeneralProvider(
 
         if (page > maxDirectSearchPages) return emptyList<SearchResponse>().toNewSearchResponseList()
 
+        val searchPath = if (INCLUDE_TV_SERIES) "/search/multi" else "/search/movie"
         val tmdbRaw = parseJson<TmdbGeneralPageResult>(
             tmdbGet(
-                "/search/multi",
+                searchPath,
                 buildMap {
                     put("query", trimmed)
                     put("page", "$page")
@@ -3800,9 +3853,10 @@ class CatalogoGeneralProvider(
     }
 
     private suspend fun resolveTmdbId(title: String): TmdbGeneralResult? {
+        val searchPath = if (INCLUDE_TV_SERIES) "/search/multi" else "/search/movie"
         val results = try {
             parseJson<TmdbGeneralPageResult>(
-                tmdbGet("/search/multi", buildMap { put("query", title) })
+                tmdbGet(searchPath, buildMap { put("query", title) })
             ).results.orEmpty()
         } catch (e: CancellationException) {
             throw e
@@ -3810,7 +3864,12 @@ class CatalogoGeneralProvider(
             logError(e)
             emptyList()
         }
-        val candidates = results.filter { it.mediaType != "person" && !it.isAnime && it.id != null }
+        val candidates = results.filter {
+            it.mediaType != "person" &&
+                (INCLUDE_TV_SERIES || !it.isTv) &&
+                !it.isAnime &&
+                it.id != null
+        }
         val wanted = comparableName(title)
         fun matches(candidate: TmdbGeneralResult): Boolean =
             comparableName(candidate.displayTitle) == wanted ||
