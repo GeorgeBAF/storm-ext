@@ -690,25 +690,52 @@ class CatalogoGeneralProvider(
     private val dubbedTagRegex = Regex("""\b(?:doblado|doblada|doblaje|dub|dubbed|castellano)\b""", RegexOption.IGNORE_CASE)
     private val subbedTagRegex = Regex("""\b(?:sub\s+espanol|subtitulado|subtitulada|subbed|sub)\b""", RegexOption.IGNORE_CASE)
     private val primaryNonLatinoRegex = Regex(
-        """\b(?:sub\s*espanol|sub\s*esp|subtitulado|subtitulada|subtitulos|subtitulo|subbed|subs|subt|sub|vose|legendado|castellano|espana|ingles|english)\b""",
+        """\b(?:sub\s*espanol|sub\s*esp|subesp|subtitul\w*|subbed|subs|subt|sub|vose|legendado|castellano|espana|spain|iberico|es\s+es|ingles|english|eng)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val primarySpainOnlyRegex = Regex("""\b(?:espanol|esp)\b""", RegexOption.IGNORE_CASE)
-    private val primaryFlakyMirrorRegex = Regex("""\bdood(?:stream)?""", RegexOption.IGNORE_CASE)
-    private val flakyLinkProbeTimeoutMs = 2_500L
+    private val primaryFlakyMirrorRegex = Regex(
+        """(?:\bdood(?:stream)?|doodstream|ds2play|d000+d|myvidplay|doply|vidply)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val flakyLinkProbeTimeoutMs = 3_500L
+    private val minDirectMovieBytes = 25L * 1024L * 1024L
+    private val contentRangeTotalRegex = Regex("""/\s*(\d+)\s*$""")
+
+    private fun cleanSourceLabel(link: ExtractorLink): String {
+        return stripAccents("${link.source} ${link.name}")
+            .replace(Regex("""[_\-\[\]():/|]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
 
     private fun isPrimaryLatinoCandidate(link: ExtractorLink): Boolean {
         if (link.quality in 1..359) return false
-        val clean = stripAccents("${link.source} ${link.name}").replace('_', ' ')
-        if (primaryNonLatinoRegex.containsMatchIn(clean)) return false
-        val hasLatinoTag = latinoTagRegex.containsMatchIn(clean) || clean.contains("latino", ignoreCase = true)
+        val clean = cleanSourceLabel(link)
+        if (clean.contains("subtitul", ignoreCase = true) || primaryNonLatinoRegex.containsMatchIn(clean)) {
+            return false
+        }
+        val hasLatinoTag = latinoTagRegex.containsMatchIn(clean) ||
+            clean.contains("latino", ignoreCase = true) ||
+            clean.contains("latina", ignoreCase = true)
         if (primarySpainOnlyRegex.containsMatchIn(clean) && !hasLatinoTag) return false
         return true
     }
 
     private fun isPrimaryFlakyMirror(link: ExtractorLink): Boolean {
-        val clean = stripAccents("${link.source} ${link.name}").replace('_', ' ')
-        return primaryFlakyMirrorRegex.containsMatchIn(clean)
+        val clean = cleanSourceLabel(link)
+        return primaryFlakyMirrorRegex.containsMatchIn(clean) ||
+            primaryFlakyMirrorRegex.containsMatchIn(link.url)
+    }
+
+    private fun parseProbeTotalBytes(code: Int, contentRange: String?, contentLength: String?): Long? {
+        contentRange?.let { cr ->
+            contentRangeTotalRegex.find(cr)?.groupValues?.get(1)?.toLongOrNull()?.let { return it }
+        }
+        if (code == 200) {
+            contentLength?.trim()?.toLongOrNull()?.let { return it }
+        }
+        return null
     }
 
     private suspend fun probeVideoLinkAlive(link: ExtractorLink): Boolean {
@@ -720,26 +747,27 @@ class CatalogoGeneralProvider(
             try {
                 val probeHeaders = buildMap {
                     putAll(link.headers)
-                    put("Range", "bytes=0-511")
+                    put("Range", "bytes=0-4095")
                 }
                 val response = app.get(
                     url = targetUrl,
                     headers = probeHeaders,
                     referer = link.referer.takeIf { it.isNotBlank() },
-                    timeout = 3L,
+                    timeout = 4L,
                 )
                 response.okhttpResponse.use { okResp ->
-                    if (okResp.code !in 200..299) return@withTimeoutOrNull false
+                    if (okResp.code != 200 && okResp.code != 206) return@withTimeoutOrNull false
                     val contentType = okResp.header("Content-Type").orEmpty().lowercase(Locale.US)
                     if (
                         contentType.contains("text/html") ||
                         contentType.contains("application/xhtml") ||
-                        contentType.contains("application/json")
+                        contentType.contains("application/json") ||
+                        contentType.startsWith("image/")
                     ) {
                         return@withTimeoutOrNull false
                     }
 
-                    val buf = ByteArray(512)
+                    val buf = ByteArray(4096)
                     var read = 0
                     val stream = okResp.body?.byteStream()
                     if (stream != null) {
@@ -749,7 +777,7 @@ class CatalogoGeneralProvider(
                             read += n
                         }
                     }
-                    if (read < 16) return@withTimeoutOrNull false
+                    if (read < 32) return@withTimeoutOrNull false
 
                     val headAscii = String(buf, 0, read, Charsets.ISO_8859_1)
                     val headTrim = headAscii.trimStart()
@@ -764,42 +792,100 @@ class CatalogoGeneralProvider(
                     ) {
                         return@withTimeoutOrNull false
                     }
-                    if (headTrim.startsWith("#EXTM3U")) return@withTimeoutOrNull true
+
+                    // Manifiestos HLS / DASH reales
+                    val isHls = headTrim.startsWith("#EXTM3U") && (
+                        headTrim.contains("#EXTINF", ignoreCase = true) ||
+                            headTrim.contains("#EXT-X-STREAM-INF", ignoreCase = true)
+                        )
+                    if (isHls) return@withTimeoutOrNull true
                     if (headTrim.contains("<MPD", ignoreCase = true)) return@withTimeoutOrNull true
 
+                    // Para video directo (MP4/MKV/TS): exigir tamaño total real >= 25 MB
+                    val totalBytes = parseProbeTotalBytes(
+                        code = okResp.code,
+                        contentRange = okResp.header("Content-Range"),
+                        contentLength = okResp.header("Content-Length"),
+                    )
+                    if (totalBytes == null || totalBytes < minDirectMovieBytes) {
+                        return@withTimeoutOrNull false
+                    }
+
+                    // Validar cabecera real del contenedor (sin comodín permisivo de octet-stream)
+                    val boxSize = ((buf[0].toInt() and 0xFF) shl 24) or
+                        ((buf[1].toInt() and 0xFF) shl 16) or
+                        ((buf[2].toInt() and 0xFF) shl 8) or
+                        (buf[3].toInt() and 0xFF)
                     val box4 = headAscii.substring(4, 8)
-                    val isMp4 = box4 == "ftyp" || box4 == "moov" || box4 == "mdat" || box4 == "free" || box4 == "wide"
-                    val isEbml = buf[0] == 0x1A.toByte() && buf[1] == 0x45.toByte() && buf[2] == 0xDF.toByte() && buf[3] == 0xA3.toByte()
+                    val brandPrintable = (8 until 12).all { idx ->
+                        val c = buf[idx].toInt() and 0xFF
+                        c in 0x20..0x7E
+                    }
+                    val isMp4 = (box4 == "ftyp" && boxSize in 16..128 && brandPrintable) ||
+                        (box4 == "moov" && boxSize >= 16)
+                    val isEbml = buf[0] == 0x1A.toByte() &&
+                        buf[1] == 0x45.toByte() &&
+                        buf[2] == 0xDF.toByte() &&
+                        buf[3] == 0xA3.toByte()
                     val isFlv = headAscii.startsWith("FLV")
                     val isRiff = headAscii.startsWith("RIFF")
                     val isOgg = headAscii.startsWith("OggS")
-                    val isTs = buf[0] == 0x47.toByte() && (read < 189 || buf[188] == 0x47.toByte())
-                    if (isMp4 || isEbml || isFlv || isRiff || isOgg || isTs) return@withTimeoutOrNull true
+                    val isTs = read >= 377 &&
+                        buf[0] == 0x47.toByte() &&
+                        buf[188] == 0x47.toByte() &&
+                        buf[376] == 0x47.toByte()
 
-                    val isBinaryContent = (0 until read).any { idx ->
-                        val b = buf[idx].toInt() and 0xFF
-                        (b < 0x20 && b != 0x09 && b != 0x0A && b != 0x0D) || b == 0x7F
-                    }
-                    val isMediaMime = contentType.startsWith("video/") ||
-                        contentType.contains("mpegurl") ||
-                        contentType.contains("dash+xml") ||
-                        contentType.contains("octet-stream")
-                    isMediaMime && isBinaryContent
+                    isMp4 || isEbml || isFlv || isRiff || isOgg || isTs
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 false
             }
         } ?: false
     }
 
-    private suspend fun hasSolidPrimaryLatinoLinks(links: List<ExtractorLink>): Boolean {
+    private data class PrimaryEvalResult(
+        val validLinksToEmit: List<ExtractorLink>,
+        val hasSolidNonFlakyLatino: Boolean,
+        val hasAliveFlakyLatino: Boolean,
+    )
+
+    private suspend fun evaluatePrimaryLinks(links: List<ExtractorLink>): PrimaryEvalResult {
         val latinoCandidates = links.filter { isPrimaryLatinoCandidate(it) }
-        if (latinoCandidates.isEmpty()) return false
-        if (latinoCandidates.any { !isPrimaryFlakyMirror(it) }) return true
-        // Solo respondió DoodStream en latino: verificar con sonda rápida que entregue video real y no error 3001
-        return latinoCandidates.take(2).amap { probeVideoLinkAlive(it) }.any { it }
+        val nonFlakyLatino = latinoCandidates.filterNot { isPrimaryFlakyMirror(it) }
+        if (nonFlakyLatino.isNotEmpty()) {
+            return PrimaryEvalResult(
+                validLinksToEmit = links,
+                hasSolidNonFlakyLatino = true,
+                hasAliveFlakyLatino = false,
+            )
+        }
+
+        // Solo hay DoodStream en latino (o ninguno): probar cada DoodStream y eliminar los caídos
+        val flakyLatino = latinoCandidates.filter { isPrimaryFlakyMirror(it) }
+        if (flakyLatino.isEmpty()) {
+            return PrimaryEvalResult(
+                validLinksToEmit = links,
+                hasSolidNonFlakyLatino = false,
+                hasAliveFlakyLatino = false,
+            )
+        }
+
+        val probeResults = flakyLatino.take(3).amap { link ->
+            link.url to probeVideoLinkAlive(link)
+        }.toMap()
+
+        val cleanedLinks = links.filter { link ->
+            !isPrimaryFlakyMirror(link) || probeResults[link.url] == true
+        }
+        val anyFlakyAlive = probeResults.values.any { it }
+
+        return PrimaryEvalResult(
+            validLinksToEmit = cleanedLinks,
+            hasSolidNonFlakyLatino = false,
+            hasAliveFlakyLatino = anyFlakyAlive,
+        )
     }
 
     private fun languageRank(name: String): Int {
@@ -1109,12 +1195,26 @@ class CatalogoGeneralProvider(
     }
 
     private fun normalizeOkRuToken(token: String): String = when (token) {
-        "ii" -> "2"
-        "iii" -> "3"
-        "iv" -> "4"
-        "v" -> "5"
-        "vi" -> "6"
+        "ii", "dos", "two" -> "2"
+        "iii", "tres", "three" -> "3"
+        "iv", "cuatro", "four" -> "4"
+        "v", "cinco", "five" -> "5"
+        "vi", "seis", "six" -> "6"
         else -> token
+    }
+
+    private val okRuSpokenSequelRegex = Regex(
+        """\b(?:parte|part)\s+(dos|two|tres|three|cuatro|four|cinco|five|seis|six)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun deriveNumericSequelQuery(cleanTitle: String): String? {
+        val match = okRuSpokenSequelRegex.find(cleanTitle) ?: return null
+        val digit = normalizeOkRuToken(match.groupValues[1].lowercase(Locale.US))
+        return cleanTitle.replaceRange(match.range, digit)
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .takeIf { !it.equals(cleanTitle, ignoreCase = true) }
     }
 
     private fun okRuTokens(text: String): List<String> {
@@ -1687,6 +1787,10 @@ class CatalogoGeneralProvider(
         if (cleanPrimary.length >= 2) {
             if (searchYear != null) strictQueries.add("$cleanPrimary $searchYear latino")
             strictQueries.add("$cleanPrimary latino")
+            deriveNumericSequelQuery(cleanPrimary)?.let { numericTitle ->
+                if (searchYear != null) strictQueries.add("$numericTitle $searchYear latino")
+                strictQueries.add("$numericTitle latino")
+            }
         }
         esAltTitles.take(2).forEach { esAlt ->
             val cleanEs = sanitizeOkRuQuery(esAlt)
@@ -1704,6 +1808,9 @@ class CatalogoGeneralProvider(
             val cleanEn = sanitizeOkRuQuery(enAlt)
             if (cleanEn.length >= 2 && !cleanEn.equals(cleanPrimary, ignoreCase = true)) {
                 strictQueries.add("$cleanEn latino")
+                deriveNumericSequelQuery(cleanEn)?.let { numericEn ->
+                    strictQueries.add("$numericEn latino")
+                }
             }
         }
         val cappedStrictQueries = strictQueries.take(6)
@@ -1749,6 +1856,10 @@ class CatalogoGeneralProvider(
             spanishCandidates.firstOrNull()?.let { primaryEs ->
                 if (searchYear != null) pass2Queries.add("$primaryEs $searchYear")
                 pass2Queries.add(primaryEs)
+                deriveNumericSequelQuery(primaryEs)?.let { numericEs ->
+                    if (searchYear != null) pass2Queries.add("$numericEs $searchYear")
+                    pass2Queries.add(numericEs)
+                }
             }
             spanishCandidates.drop(1).forEach { altEs ->
                 pass2Queries.add(altEs)
@@ -3962,12 +4073,10 @@ class CatalogoGeneralProvider(
                             return true
                         }
 
-                        // Sin 720p+ confirmado en Pasada 1: consultar siempre plugins tradicionales
-                        val fallbackFound = AtomicBoolean(false)
+                        // Sin 720p+ confirmado en Pasada 1: consultar plugins tradicionales y evaluar latino real antes de emitir
+                        val fallbackLinks = Collections.synchronizedList(mutableListOf<ExtractorLink>())
                         val fallbackCb: (ExtractorLink) -> Unit = { link ->
-                            fallbackFound.set(true)
-                            linksFound.set(true)
-                            callback(link)
+                            fallbackLinks.add(link)
                         }
                         val fallbackSources = resolveSources(deferred)
                         if (fallbackSources.isNotEmpty()) {
@@ -3976,46 +4085,53 @@ class CatalogoGeneralProvider(
                             totalSources += t
                         }
 
-                        // Si los otros plugins fallaron, liberar OKRu limpio; si también está vacío,
-                        // recién entonces extraer y probar la copia .ts de último recurso.
-                        val okToEmit = if (!fallbackFound.get()) {
-                            okSnap.sortedWith(
+                        val fallbackSnap = synchronized(fallbackLinks) { fallbackLinks.toList() }
+                        val fallbackEval = evaluatePrimaryLinks(fallbackSnap)
+
+                        if (fallbackEval.hasSolidNonFlakyLatino) {
+                            fallbackEval.validLinksToEmit.forEach(wrappedCallback)
+                            okSnap.filter {
+                                !it.isStrict && !it.isLastResort && it.maxQuality >= okRuMinSatisfactoryQuality
+                            }.forEach { entry ->
+                                entry.subs.forEach(subtitleCallback)
+                                entry.links.forEach(wrappedCallback)
+                            }
+                        } else {
+                            // Sin latino sólido y estable (vacío, solo subtitulado, español sin latino o solo DoodStream):
+                            // liberar OKRu limpio primero (y .ts si no hubo nada), luego los enlaces filtrados.
+                            val okToEmit = okSnap.sortedWith(
                                 compareBy<BufferedOkSource> { it.isLastResort }
                                     .thenByDescending { it.isStrict }
                                     .thenByDescending { it.maxQuality }
                             )
-                        } else {
-                            okSnap.filter {
-                                !it.isStrict && !it.isLastResort && it.maxQuality >= okRuMinSatisfactoryQuality
-                            }
-                        }
-                        okToEmit.forEach { entry ->
-                            entry.subs.forEach(subtitleCallback)
-                            entry.links.forEach(wrappedCallback)
-                        }
-                        if (!fallbackFound.get() && okToEmit.isEmpty() && okResult.lastResortSources.isNotEmpty()) {
-                            val lastResortOnly = OkRuMovieResolution(
-                                strictSources = emptyList(),
-                                flexibleSources = emptyList(),
-                                lastResortSources = okResult.lastResortSources,
-                            )
-                            val (tsSnap, tsBlocked, tsTotal) = bufferOkRuSources(lastResortOnly, includeLastResort = true)
-                            totalBlocked += tsBlocked
-                            totalSources += tsTotal
-                            tsSnap.sortedByDescending { it.maxQuality }.forEach { entry ->
+                            okToEmit.forEach { entry ->
                                 entry.subs.forEach(subtitleCallback)
                                 entry.links.forEach(wrappedCallback)
                             }
+                            if (!fallbackEval.hasAliveFlakyLatino && okToEmit.isEmpty() && okResult.lastResortSources.isNotEmpty()) {
+                                val lastResortOnly = OkRuMovieResolution(
+                                    strictSources = emptyList(),
+                                    flexibleSources = emptyList(),
+                                    lastResortSources = okResult.lastResortSources,
+                                )
+                                val (tsSnap, tsBlocked, tsTotal) = bufferOkRuSources(lastResortOnly, includeLastResort = true)
+                                totalBlocked += tsBlocked
+                                totalSources += tsTotal
+                                tsSnap.sortedByDescending { it.maxQuality }.forEach { entry ->
+                                    entry.subs.forEach(subtitleCallback)
+                                    entry.links.forEach(wrappedCallback)
+                                }
+                            }
+                            fallbackEval.validLinksToEmit.forEach(wrappedCallback)
                         }
                     } else {
-                        // Estrenos recientes (< 180 días): priorizar tradicionales; OKRu solo entra
-                        // si los tradicionales no entregaron enlaces latinos sólidos y vivos (ej. solo subtitulado, español sin latino o DoodStream caído).
+                        // Estrenos recientes (< 180 días): priorizar tradicionales; OKRu se mantiene activo
+                        // si no hubo latino sólido y estable (ej. solo subtitulado, español sin latino o solo DoodStream).
                         val primaryLinks = Collections.synchronizedList(mutableListOf<ExtractorLink>())
                         val primaryCb: (ExtractorLink) -> Unit = { link ->
                             primaryLinks.add(link)
-                            wrappedCallback(link)
                         }
-                        val (primaryStats, strictOkStats, primarySolid) = supervisorScope {
+                        val (primaryStats, strictOkStats, primaryEval) = supervisorScope {
                             val okStrictJob = async {
                                 val res = resolveOkRuMovieSources(
                                     okApi,
@@ -4032,25 +4148,26 @@ class CatalogoGeneralProvider(
                                 0 to 0
                             }
                             val pSnap = synchronized(primaryLinks) { primaryLinks.toList() }
-                            val isSolid = hasSolidPrimaryLatinoLinks(pSnap)
-                            if (isSolid) {
-                                // Ya hay buenos enlaces latinos en los plugins de respaldo: cancelar OKRu y omitirlo
+                            val eval = evaluatePrimaryLinks(pSnap)
+                            if (eval.hasSolidNonFlakyLatino) {
+                                // Ya hay buenos enlaces latinos estables en los plugins de respaldo: cancelar OKRu y omitirlo
                                 okStrictJob.cancel()
-                                Triple(pStats, Triple(emptyList<BufferedOkSource>(), 0, 0), true)
+                                Triple(pStats, Triple(emptyList<BufferedOkSource>(), 0, 0), eval)
                             } else {
-                                Triple(pStats, okStrictJob.await(), false)
+                                Triple(pStats, okStrictJob.await(), eval)
                             }
                         }
                         totalBlocked += primaryStats.first + strictOkStats.second
                         totalSources += primaryStats.second + strictOkStats.third
 
-                        if (!primarySolid) {
+                        if (primaryEval.hasSolidNonFlakyLatino) {
+                            primaryEval.validLinksToEmit.forEach(wrappedCallback)
+                        } else {
                             val strictOkSnap = strictOkStats.first
                             val strictHdRecent = strictOkSnap.filter {
                                 it.isStrict && !it.isLastResort && it.maxQuality >= okRuMinSatisfactoryQuality
                             }
-                            if (linksFound.get()) {
-                                // Tradicionales solo dieron subtitulado/castellano/<360p o DoodStream caído: sumar OKRu Latino 720p+
+                            if (strictHdRecent.isNotEmpty()) {
                                 strictHdRecent.forEach { entry ->
                                     entry.subs.forEach(subtitleCallback)
                                     entry.links.forEach(wrappedCallback)
@@ -4060,8 +4177,8 @@ class CatalogoGeneralProvider(
                                     entry.subs.forEach(subtitleCallback)
                                     entry.links.forEach(wrappedCallback)
                                 }
-                            } else {
-                                // Último recurso si ni tradicionales ni Pasada 1 de OKRu entregaron enlaces
+                            } else if (!primaryEval.hasAliveFlakyLatino) {
+                                // Sin enlaces latinos vivos en tradicionales ni en Pasada 1 de OKRu: probar Pasada 2
                                 val okFallback = resolveOkRuMovieSources(okApi, deferred, allowTrailingTsExt = false)
                                 val fallbackOkList = okFallback.strictSources + okFallback.flexibleSources
                                 if (fallbackOkList.isNotEmpty()) {
@@ -4070,6 +4187,8 @@ class CatalogoGeneralProvider(
                                     totalSources += t
                                 }
                             }
+                            // Emitir al final los enlaces primarios que sobrevivieron (DoodStream caído ya fue descartado)
+                            primaryEval.validLinksToEmit.forEach(wrappedCallback)
                         }
                     }
 
