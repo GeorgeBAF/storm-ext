@@ -95,6 +95,7 @@ class CatalogoSourceFilterFragment(
     private lateinit var rowsContainer: LinearLayout
     private lateinit var summary: TextView
     private lateinit var warning: TextView
+    private var initialFocusView: View? = null
 
     /** Row metrics, computed from the layout (bigger on TV). */
     private var rowTextSize: Float = 14f
@@ -161,6 +162,7 @@ class CatalogoSourceFilterFragment(
             textSize = labelTextSize
             isChecked = true
         }
+        initialFocusView = ownScope
         val allScope = RadioButton(ctx).apply {
             id = View.generateViewId()
             text = "Todos los catálogos"
@@ -263,6 +265,18 @@ class CatalogoSourceFilterFragment(
             visibility = if (providers.isEmpty()) View.VISIBLE else View.GONE
         }, matchWrap())
 
+        if (isGeneral) {
+            addGeneralServerPrioritySection(
+                root = root,
+                ctx = ctx,
+                titleTextSize = titleTextSize,
+                labelTextSize = labelTextSize,
+                bodyTextSize = bodyTextSize,
+                hintTextSize = hintTextSize,
+                actionTextSize = actionTextSize,
+            )
+        }
+
         // Row metrics are read by render().
         rowTextSize = rowSize
         rowPad = rowPadding
@@ -281,10 +295,143 @@ class CatalogoSourceFilterFragment(
         }
     }
 
+    private fun addGeneralServerPrioritySection(
+        root: LinearLayout,
+        ctx: Context,
+        titleTextSize: Float,
+        labelTextSize: Float,
+        bodyTextSize: Float,
+        hintTextSize: Float,
+        actionTextSize: Float,
+    ) {
+        val divider = View(ctx).apply {
+            setBackgroundColor(0x44888888)
+        }
+        val dividerParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(1),
+        ).apply {
+            topMargin = dp(12)
+            bottomMargin = dp(14)
+        }
+        root.addView(divider, dividerParams)
+
+        root.addView(TextView(ctx).apply {
+            text = "Prioridad de servidores (películas)"
+            textSize = titleTextSize
+            setPadding(0, 0, 0, dp(6))
+        }, matchWrap())
+
+        root.addView(TextView(ctx).apply {
+            text = "Separa los nombres con comas. Siempre se filtra primero el idioma: " +
+                "enlaces con Subtitulado, Subtítulos, Castellano, Inglés o Español sin Latino " +
+                "nunca activan estas listas y dejan pasar OKRu."
+            textSize = bodyTextSize
+            setPadding(0, 0, 0, dp(10))
+        }, matchWrap())
+
+        var updatingProgrammatically = false
+        val statusView = TextView(ctx).apply {
+            text = "Los cambios se guardan automáticamente."
+            textSize = hintTextSize
+            setPadding(0, dp(4), 0, dp(8))
+        }
+
+        fun updateStatusCount(prefix: String) {
+            val vipCount = filter.vipServers().size
+            val probeCount = filter.probeServers().size
+            statusView.text = "$prefix ($vipCount prioritarios · $probeCount con sonda)"
+        }
+
+        root.addView(TextView(ctx).apply {
+            text = "Servidores prioritarios (cancelan OKRu)"
+            textSize = labelTextSize
+            setPadding(0, dp(2), 0, dp(2))
+        }, matchWrap())
+
+        root.addView(TextView(ctx).apply {
+            text = "Si alguno entrega enlace latino válido (≥ 360p), se lanza primero y cancela OKRu."
+            textSize = hintTextSize
+            setPadding(0, 0, 0, dp(4))
+        }, matchWrap())
+
+        val vipInput = EditText(ctx).apply {
+            hint = "Ej: vidara, voe"
+            textSize = bodyTextSize
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            maxLines = 3
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setText(filter.vipServersRaw())
+        }
+        vipInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (updatingProgrammatically) return
+                filter.setVipServersRaw(s?.toString().orEmpty())
+                updateStatusCount("Guardado automáticamente")
+            }
+        })
+        root.addView(vipInput, matchWrap())
+
+        root.addView(TextView(ctx).apply {
+            text = "Servidores a verificar con sonda"
+            textSize = labelTextSize
+            setPadding(0, dp(10), 0, dp(2))
+        }, matchWrap())
+
+        root.addView(TextView(ctx).apply {
+            text = "Se comprueba señal real (≥ 25 MB o HLS). Si pasan, salen antes que OKRu " +
+                "en películas de cualquier año (con OKRu detrás de respaldo); si fallan, se eliminan."
+            textSize = hintTextSize
+            setPadding(0, 0, 0, dp(4))
+        }, matchWrap())
+
+        val probeInput = EditText(ctx).apply {
+            hint = "Ej: dood, ds2play, d000d, myvidplay"
+            textSize = bodyTextSize
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            maxLines = 3
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setText(filter.probeServersRaw())
+        }
+        probeInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (updatingProgrammatically) return
+                filter.setProbeServersRaw(s?.toString().orEmpty())
+                updateStatusCount("Guardado automáticamente")
+            }
+        })
+        root.addView(probeInput, matchWrap())
+
+        root.addView(statusView, matchWrap())
+        updateStatusCount("Listas activas")
+
+        val resetBtn = Button(ctx).apply {
+            text = "Restablecer servidores por defecto"
+            textSize = actionTextSize
+            setOnClickListener {
+                filter.resetVipServers()
+                filter.resetProbeServers()
+                updatingProgrammatically = true
+                vipInput.setText(filter.vipServersRaw())
+                probeInput.setText(filter.probeServersRaw())
+                updatingProgrammatically = false
+                updateStatusCount("Restablecido por defecto")
+            }
+        }
+        root.addView(resetBtn, matchWrap())
+    }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        // The search field must not pop the keyboard when the sheet opens.
+        // Avoid popping the soft keyboard when the sheet opens (phone & TV).
         dialog?.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        if (context?.isTelevision() == true) {
+            initialFocusView?.requestFocus()
+        }
     }
 
     /** Rebuilds the checkbox list for the active scope and text filter. */
