@@ -489,14 +489,14 @@ class CatalogoGeneralProvider(
     private val okRuPassSearchDeadlineMs = 7_500L
     private val okRuLoadTimeoutMs = 3_500L
     private val okRuLoadLinksTimeoutMs = 4_500L
-    private val okRuAudioCheckTimeoutMs = 4_500L
-    private val okRuVideoIdRegex = Regex("""(\d{6,})""")
+    private val okRuAudioCheckTimeoutMs = 4_000L
+    private val okRuPathVideoIdRegex = Regex("""/(?:video|videoembed|movie)/(\d{6,})""", RegexOption.IGNORE_CASE)
+    private val okRuFallbackVideoIdRegex = Regex("""(\d{6,})""")
     private val okRuEscapedQuoteRegex = Regex("\\\\+\"")
     private val okRuEscapedAmpRegex = Regex("""\\+u0026""")
     private val okRuEscapedSlashRegex = Regex("""\\+/""")
     private val okRuMetadataUrlRegex = Regex("\"metadataUrl\"\\s*:\\s*\"([^\"]+)\"")
     private val okRuDashUrlRegex = Regex("\"(ondemandDash|dashManifestUrl)\"\\s*:\\s*\"([^\"]+)\"")
-    private val okRuHlsUrlRegex = Regex("\"(ondemandHls|hlsManifestUrl)\"\\s*:\\s*\"([^\"]+)\"")
     private val okRuMaxCandidatesToLoad = 6
     private val okRuMaxMatches = 3
     private val okRuMinSatisfactoryQuality = 720
@@ -1406,6 +1406,7 @@ class CatalogoGeneralProvider(
 
     private data class BufferedOkSource(
         val orderIndex: Int,
+        val sourceUrl: String,
         val isStrict: Boolean,
         val isLastResort: Boolean,
         val subs: List<SubtitleFile>,
@@ -1698,8 +1699,16 @@ class CatalogoGeneralProvider(
         return durationMin >= 55
     }
 
-    private suspend fun okRuHasAudio(videoUrlOrId: String): Boolean {
-        val videoId = okRuVideoIdRegex.find(videoUrlOrId)?.groupValues?.get(1) ?: return true
+    private fun extractOkRuVideoId(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        okRuPathVideoIdRegex.find(raw)?.groupValues?.get(1)?.let { return it }
+        return okRuFallbackVideoIdRegex.findAll(raw).lastOrNull()?.groupValues?.get(1)
+    }
+
+    private suspend fun okRuHasAudio(sourceUrl: String, links: List<ExtractorLink>): Boolean {
+        val videoId = extractOkRuVideoId(sourceUrl)
+            ?: links.firstNotNullOfOrNull { extractOkRuVideoId(it.referer) }
+            ?: return true
         val headers = mapOf(
             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
         )
@@ -1721,7 +1730,7 @@ class CatalogoGeneralProvider(
                 if (embedResp.code !in 200..299) return@withTimeoutOrNull true
                 var clean = unescapeOkJson(embedResp.text)
 
-                if (!clean.contains("ondemandDash") && !clean.contains("ondemandHls")) {
+                if (!clean.contains("ondemandDash") && !clean.contains("dashManifestUrl")) {
                     val metaUrl = okRuMetadataUrlRegex.find(clean)?.groupValues?.get(1)
                     if (!metaUrl.isNullOrBlank()) {
                         val metaResp = app.post(
@@ -1735,28 +1744,24 @@ class CatalogoGeneralProvider(
                     }
                 }
 
-                // 1. Verificación principal vía manifiesto DASH (.mpd)
+                // Solo descartar si el manifiesto DASH (.mpd) es válido, declara pista de video
+                // y confirma explícitamente que no tiene ninguna pista de audio.
                 val dashUrl = okRuDashUrlRegex.find(clean)?.groupValues?.get(2)
                 if (!dashUrl.isNullOrBlank() && dashUrl.startsWith("http")) {
                     val mpdResp = app.get(url = dashUrl, headers = headers, timeout = 3L)
                     if (mpdResp.code in 200..299) {
                         val mpd = mpdResp.text
-                        if (mpd.contains("<MPD", ignoreCase = true)) {
-                            return@withTimeoutOrNull mpd.contains("contentType=\"audio\"", ignoreCase = true) ||
-                                mpd.contains("mimeType=\"audio", ignoreCase = true)
-                        }
-                    }
-                }
-
-                // 2. Respaldo vía HLS (.m3u8) si algún video antiguo no trae DASH
-                val hlsUrl = okRuHlsUrlRegex.find(clean)?.groupValues?.get(2)
-                if (!hlsUrl.isNullOrBlank() && hlsUrl.startsWith("http")) {
-                    val m3u8Resp = app.get(url = hlsUrl, headers = headers, timeout = 3L)
-                    if (m3u8Resp.code in 200..299) {
-                        val m3u8 = m3u8Resp.text
-                        if (m3u8.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
-                            return@withTimeoutOrNull m3u8.contains("TYPE=AUDIO", ignoreCase = true) ||
-                                m3u8.contains("mp4a", ignoreCase = true)
+                        val isValidMpd = mpd.contains("<MPD", ignoreCase = true)
+                        val hasVideoTrack = mpd.contains("contentType=\"video\"", ignoreCase = true) ||
+                            mpd.contains("mimeType=\"video", ignoreCase = true)
+                        if (isValidMpd && hasVideoTrack) {
+                            val hasAudioTrack = mpd.contains("contentType=\"audio\"", ignoreCase = true) ||
+                                mpd.contains("mimeType=\"audio", ignoreCase = true) ||
+                                mpd.contains("mp4a", ignoreCase = true) ||
+                                mpd.contains("opus", ignoreCase = true) ||
+                                mpd.contains("audioSamplingRate", ignoreCase = true) ||
+                                mpd.contains("AudioChannelConfiguration", ignoreCase = true)
+                            return@withTimeoutOrNull hasAudioTrack
                         }
                     }
                 }
@@ -1765,7 +1770,7 @@ class CatalogoGeneralProvider(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                true // Ante fallos puntuales de red no descartamos a ciegas
+                true // Ante fallos de red o ausencia de DASH nunca descartamos a ciegas
             }
         } ?: true
     }
@@ -1867,11 +1872,6 @@ class CatalogoGeneralProvider(
                 return@amap null
             }
             if (!isOkRuDurationValid(loaded.duration, runtimeMinutes, candidate.hasYearInTitle)) {
-                return@amap null
-            }
-            val okAudioTarget = candidate.item.url.takeIf { okRuVideoIdRegex.containsMatchIn(it) }
-                ?: loaded.dataUrl
-            if (!okRuHasAudio(okAudioTarget)) {
                 return@amap null
             }
 
@@ -4219,6 +4219,7 @@ class CatalogoGeneralProvider(
                                     buffered.add(
                                         BufferedOkSource(
                                             orderIndex = orderIdx,
+                                            sourceUrl = src.dataUrl,
                                             isStrict = isStrict,
                                             isLastResort = isLastResort,
                                             subs = subsSnap,
@@ -4233,33 +4234,53 @@ class CatalogoGeneralProvider(
                         return Triple(snap, taggedOk.size - allowedOk.size, taggedOk.size)
                     }
 
-                    fun selectTopOkRuCopies(
+                    suspend fun selectTopOkRuCopies(
                         okSnap: List<BufferedOkSource>,
                         maxCopies: Int = 2,
                     ): List<BufferedOkSource> {
+                        if (okSnap.isEmpty()) return emptyList()
                         val strictHd = okSnap.filter {
                             it.isStrict && !it.isLastResort && it.maxQuality >= okRuMinSatisfactoryQuality
                         }
-                        return if (strictHd.isNotEmpty()) {
+                        val ordered = if (strictHd.isNotEmpty()) {
                             strictHd.sortedWith(
                                 compareByDescending<BufferedOkSource> { it.maxQuality }
                                     .thenBy { it.orderIndex }
-                            ).take(maxCopies)
+                            )
                         } else {
                             okSnap.sortedWith(
                                 compareBy<BufferedOkSource> { it.isLastResort }
                                     .thenByDescending { it.isStrict }
                                     .thenByDescending { it.maxQuality }
                                     .thenBy { it.orderIndex }
-                            ).take(maxCopies)
+                            )
                         }
+
+                        // Revisamos en orden de prioridad solo hasta juntar 2 copias con audio confirmado
+                        // para no saturar ok.ru con peticiones simultáneas.
+                        val picked = mutableListOf<BufferedOkSource>()
+                        for (entry in ordered) {
+                            if (okRuHasAudio(entry.sourceUrl, entry.links)) {
+                                picked.add(entry)
+                                if (picked.size >= maxCopies) break
+                            }
+                        }
+                        return picked
                     }
 
                     fun emitOkRuCopies(entries: List<BufferedOkSource>) {
                         entries.forEach { entry ->
                             entry.subs.forEach(subtitleCallback)
-                            val bestLink = entry.links.maxByOrNull { it.quality }
-                            if (bestLink != null) wrappedCallback(bestLink)
+                            // Conservamos los enlaces HD (>= 720p) y adaptativos (M3U8/DASH) de cada copia
+                            // para que ExoPlayer tenga respaldo automático si un MP4 directo devuelve 403 (2004).
+                            val preferred = entry.links.filter { link ->
+                                link.quality >= okRuMinSatisfactoryQuality ||
+                                    link.type.name.equals("M3U8", ignoreCase = true) ||
+                                    link.type.name.equals("DASH", ignoreCase = true) ||
+                                    link.url.contains(".m3u8", ignoreCase = true) ||
+                                    link.url.contains(".mpd", ignoreCase = true)
+                            }
+                            (if (preferred.isNotEmpty()) preferred else entry.links).forEach(wrappedCallback)
                         }
                     }
 
@@ -4316,7 +4337,7 @@ class CatalogoGeneralProvider(
                         emitOkRuCopies(selectTopOkRuCopies(okStats.first))
                         primaryEval.otherLinks.forEach(wrappedCallback)
                     } else {
-                        // Sin VIP latino ni servidor con sonda vivo: priorizar OKRu limpio (Opción A: hasta 2 copias)
+                        // Sin VIP latino ni servidor con sonda vivo: priorizar OKRu limpio (hasta 2 copias con audio)
                         val okToEmit = selectTopOkRuCopies(okStats.first)
                         emitOkRuCopies(okToEmit)
 
