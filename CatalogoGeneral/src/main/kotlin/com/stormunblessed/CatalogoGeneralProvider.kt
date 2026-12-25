@@ -489,6 +489,14 @@ class CatalogoGeneralProvider(
     private val okRuPassSearchDeadlineMs = 7_500L
     private val okRuLoadTimeoutMs = 3_500L
     private val okRuLoadLinksTimeoutMs = 4_500L
+    private val okRuAudioCheckTimeoutMs = 4_500L
+    private val okRuVideoIdRegex = Regex("""(\d{6,})""")
+    private val okRuEscapedQuoteRegex = Regex("\\\\+\"")
+    private val okRuEscapedAmpRegex = Regex("""\\+u0026""")
+    private val okRuEscapedSlashRegex = Regex("""\\+/""")
+    private val okRuMetadataUrlRegex = Regex("\"metadataUrl\"\\s*:\\s*\"([^\"]+)\"")
+    private val okRuDashUrlRegex = Regex("\"(ondemandDash|dashManifestUrl)\"\\s*:\\s*\"([^\"]+)\"")
+    private val okRuHlsUrlRegex = Regex("\"(ondemandHls|hlsManifestUrl)\"\\s*:\\s*\"([^\"]+)\"")
     private val okRuMaxCandidatesToLoad = 6
     private val okRuMaxMatches = 3
     private val okRuMinSatisfactoryQuality = 720
@@ -1397,6 +1405,7 @@ class CatalogoGeneralProvider(
     )
 
     private data class BufferedOkSource(
+        val orderIndex: Int,
         val isStrict: Boolean,
         val isLastResort: Boolean,
         val subs: List<SubtitleFile>,
@@ -1689,6 +1698,78 @@ class CatalogoGeneralProvider(
         return durationMin >= 55
     }
 
+    private suspend fun okRuHasAudio(videoUrlOrId: String): Boolean {
+        val videoId = okRuVideoIdRegex.find(videoUrlOrId)?.groupValues?.get(1) ?: return true
+        val headers = mapOf(
+            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+        )
+
+        fun unescapeOkJson(raw: String): String = raw
+            .replace("&quot;", "\"")
+            .replace("&amp;", "&")
+            .replace(okRuEscapedQuoteRegex, "\"")
+            .replace(okRuEscapedAmpRegex, "&")
+            .replace(okRuEscapedSlashRegex, "/")
+
+        return withTimeoutOrNull(okRuAudioCheckTimeoutMs) {
+            try {
+                val embedResp = app.get(
+                    url = "https://ok.ru/videoembed/$videoId",
+                    headers = headers,
+                    timeout = 4L,
+                )
+                if (embedResp.code !in 200..299) return@withTimeoutOrNull true
+                var clean = unescapeOkJson(embedResp.text)
+
+                if (!clean.contains("ondemandDash") && !clean.contains("ondemandHls")) {
+                    val metaUrl = okRuMetadataUrlRegex.find(clean)?.groupValues?.get(1)
+                    if (!metaUrl.isNullOrBlank()) {
+                        val metaResp = app.post(
+                            url = metaUrl,
+                            headers = headers,
+                            timeout = 4L,
+                        )
+                        if (metaResp.code in 200..299) {
+                            clean = unescapeOkJson(metaResp.text)
+                        }
+                    }
+                }
+
+                // 1. Verificación principal vía manifiesto DASH (.mpd)
+                val dashUrl = okRuDashUrlRegex.find(clean)?.groupValues?.get(2)
+                if (!dashUrl.isNullOrBlank() && dashUrl.startsWith("http")) {
+                    val mpdResp = app.get(url = dashUrl, headers = headers, timeout = 3L)
+                    if (mpdResp.code in 200..299) {
+                        val mpd = mpdResp.text
+                        if (mpd.contains("<MPD", ignoreCase = true)) {
+                            return@withTimeoutOrNull mpd.contains("contentType=\"audio\"", ignoreCase = true) ||
+                                mpd.contains("mimeType=\"audio", ignoreCase = true)
+                        }
+                    }
+                }
+
+                // 2. Respaldo vía HLS (.m3u8) si algún video antiguo no trae DASH
+                val hlsUrl = okRuHlsUrlRegex.find(clean)?.groupValues?.get(2)
+                if (!hlsUrl.isNullOrBlank() && hlsUrl.startsWith("http")) {
+                    val m3u8Resp = app.get(url = hlsUrl, headers = headers, timeout = 3L)
+                    if (m3u8Resp.code in 200..299) {
+                        val m3u8 = m3u8Resp.text
+                        if (m3u8.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                            return@withTimeoutOrNull m3u8.contains("TYPE=AUDIO", ignoreCase = true) ||
+                                m3u8.contains("mp4a", ignoreCase = true)
+                        }
+                    }
+                }
+
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                true // Ante fallos puntuales de red no descartamos a ciegas
+            }
+        } ?: true
+    }
+
     private suspend fun runOkRuSearchPass(
         okApi: MainAPI,
         queries: Collection<String>,
@@ -1786,6 +1867,11 @@ class CatalogoGeneralProvider(
                 return@amap null
             }
             if (!isOkRuDurationValid(loaded.duration, runtimeMinutes, candidate.hasYearInTitle)) {
+                return@amap null
+            }
+            val okAudioTarget = candidate.item.url.takeIf { okRuVideoIdRegex.containsMatchIn(it) }
+                ?: loaded.dataUrl
+            if (!okRuHasAudio(okAudioTarget)) {
                 return@amap null
             }
 
@@ -4105,8 +4191,11 @@ class CatalogoGeneralProvider(
                         if (taggedOk.isEmpty()) return Triple(emptyList(), 0, 0)
 
                         val buffered = Collections.synchronizedList(mutableListOf<BufferedOkSource>())
-                        val allowedOk = taggedOk.filter { (src, _, _) -> filter.isAllowed(src.apiName) }
-                        allowedOk.amap { (src, isStrict, isLastResort) ->
+                        val allowedOk = taggedOk
+                            .mapIndexed { idx, triple -> idx to triple }
+                            .filter { (_, triple) -> filter.isAllowed(triple.first.apiName) }
+                        allowedOk.amap { (orderIdx, triple) ->
+                            val (src, isStrict, isLastResort) = triple
                             getApiFromNameNull(src.apiName)?.let { api ->
                                 val srcLinks = Collections.synchronizedList(mutableListOf<ExtractorLink>())
                                 val srcSubs = Collections.synchronizedList(mutableListOf<SubtitleFile>())
@@ -4129,6 +4218,7 @@ class CatalogoGeneralProvider(
                                 if (linksSnap.isNotEmpty()) {
                                     buffered.add(
                                         BufferedOkSource(
+                                            orderIndex = orderIdx,
                                             isStrict = isStrict,
                                             isLastResort = isLastResort,
                                             subs = subsSnap,
@@ -4141,6 +4231,36 @@ class CatalogoGeneralProvider(
                         }
                         val snap = synchronized(buffered) { buffered.toList() }
                         return Triple(snap, taggedOk.size - allowedOk.size, taggedOk.size)
+                    }
+
+                    fun selectTopOkRuCopies(
+                        okSnap: List<BufferedOkSource>,
+                        maxCopies: Int = 2,
+                    ): List<BufferedOkSource> {
+                        val strictHd = okSnap.filter {
+                            it.isStrict && !it.isLastResort && it.maxQuality >= okRuMinSatisfactoryQuality
+                        }
+                        return if (strictHd.isNotEmpty()) {
+                            strictHd.sortedWith(
+                                compareByDescending<BufferedOkSource> { it.maxQuality }
+                                    .thenBy { it.orderIndex }
+                            ).take(maxCopies)
+                        } else {
+                            okSnap.sortedWith(
+                                compareBy<BufferedOkSource> { it.isLastResort }
+                                    .thenByDescending { it.isStrict }
+                                    .thenByDescending { it.maxQuality }
+                                    .thenBy { it.orderIndex }
+                            ).take(maxCopies)
+                        }
+                    }
+
+                    fun emitOkRuCopies(entries: List<BufferedOkSource>) {
+                        entries.forEach { entry ->
+                            entry.subs.forEach(subtitleCallback)
+                            val bestLink = entry.links.maxByOrNull { it.quality }
+                            if (bestLink != null) wrappedCallback(bestLink)
+                        }
                     }
 
                     // Ejecutar plugins tradicionales y OKRu en paralelo para películas de cualquier año:
@@ -4193,54 +4313,21 @@ class CatalogoGeneralProvider(
                         // Servidor con sonda vivo en latino (cualquier año): emitir primero,
                         // dejar OKRu justo detrás como respaldo y emitir el resto al final.
                         primaryEval.aliveProbeLinks.forEach(wrappedCallback)
-                        val okSnap = okStats.first
-                        val strictHd = okSnap.filter {
-                            it.isStrict && !it.isLastResort && it.maxQuality >= okRuMinSatisfactoryQuality
-                        }
-                        val okBackup = if (strictHd.isNotEmpty()) {
-                            strictHd.sortedByDescending { it.maxQuality }
-                        } else {
-                            okSnap.sortedWith(
-                                compareBy<BufferedOkSource> { it.isLastResort }
-                                    .thenByDescending { it.isStrict }
-                                    .thenByDescending { it.maxQuality }
-                            )
-                        }
-                        okBackup.forEach { entry ->
-                            entry.subs.forEach(subtitleCallback)
-                            entry.links.forEach(wrappedCallback)
-                        }
+                        emitOkRuCopies(selectTopOkRuCopies(okStats.first))
                         primaryEval.otherLinks.forEach(wrappedCallback)
                     } else {
-                        // Sin VIP latino ni servidor con sonda vivo: priorizar OKRu limpio
-                        val okSnap = okStats.first
-                        val strictHd = okSnap.filter {
-                            it.isStrict && !it.isLastResort && it.maxQuality >= okRuMinSatisfactoryQuality
-                        }
-                        val okToEmit = if (strictHd.isNotEmpty()) {
-                            strictHd.sortedByDescending { it.maxQuality }
-                        } else {
-                            okSnap.sortedWith(
-                                compareBy<BufferedOkSource> { it.isLastResort }
-                                    .thenByDescending { it.isStrict }
-                                    .thenByDescending { it.maxQuality }
-                            )
-                        }
-                        okToEmit.forEach { entry ->
-                            entry.subs.forEach(subtitleCallback)
-                            entry.links.forEach(wrappedCallback)
-                        }
+                        // Sin VIP latino ni servidor con sonda vivo: priorizar OKRu limpio (Opción A: hasta 2 copias)
+                        val okToEmit = selectTopOkRuCopies(okStats.first)
+                        emitOkRuCopies(okToEmit)
 
                         if (okToEmit.isEmpty() && !primaryEval.hasOtherLatino) {
                             if (recentRelease) {
                                 // En estrenos sin enlaces latinos en plugins ni en Pasada 1 de OKRu: probar Pasada 2
                                 val okFallback = resolveOkRuMovieSources(okApi, deferred, allowTrailingTsExt = false)
-                                val fallbackOkList = okFallback.strictSources + okFallback.flexibleSources
-                                if (fallbackOkList.isNotEmpty()) {
-                                    val (b, t) = playBatch(fallbackOkList, wrappedCallback)
-                                    totalBlocked += b
-                                    totalSources += t
-                                }
+                                val (fbSnap, fbBlocked, fbTotal) = bufferOkRuSources(okFallback)
+                                totalBlocked += fbBlocked
+                                totalSources += fbTotal
+                                emitOkRuCopies(selectTopOkRuCopies(fbSnap))
                             } else if (okRes.lastResortSources.isNotEmpty()) {
                                 // En películas más antiguas sin nada más: último recurso .ts
                                 val lastResortOnly = OkRuMovieResolution(
@@ -4251,10 +4338,7 @@ class CatalogoGeneralProvider(
                                 val (tsSnap, tsBlocked, tsTotal) = bufferOkRuSources(lastResortOnly, includeLastResort = true)
                                 totalBlocked += tsBlocked
                                 totalSources += tsTotal
-                                tsSnap.sortedByDescending { it.maxQuality }.forEach { entry ->
-                                    entry.subs.forEach(subtitleCallback)
-                                    entry.links.forEach(wrappedCallback)
-                                }
+                                emitOkRuCopies(selectTopOkRuCopies(tsSnap))
                             }
                         }
 
