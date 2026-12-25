@@ -4239,22 +4239,15 @@ class CatalogoGeneralProvider(
                         maxCopies: Int = 2,
                     ): List<BufferedOkSource> {
                         if (okSnap.isEmpty()) return emptyList()
-                        val strictHd = okSnap.filter {
-                            it.isStrict && !it.isLastResort && it.maxQuality >= okRuMinSatisfactoryQuality
-                        }
-                        val ordered = if (strictHd.isNotEmpty()) {
-                            strictHd.sortedWith(
-                                compareByDescending<BufferedOkSource> { it.maxQuality }
-                                    .thenBy { it.orderIndex }
-                            )
-                        } else {
-                            okSnap.sortedWith(
-                                compareBy<BufferedOkSource> { it.isLastResort }
-                                    .thenByDescending { it.isStrict }
-                                    .thenByDescending { it.maxQuality }
-                                    .thenBy { it.orderIndex }
-                            )
-                        }
+                        // Ordenamos todas las copias en una sola lista (limpias > .ts, estrictas > flexibles,
+                        // mayor calidad y mejor puntaje) para tomar siempre hasta 2 copias con audio,
+                        // aunque sean de distinta calidad (ej. 1080p + 480p) o ninguna sea HD.
+                        val ordered = okSnap.sortedWith(
+                            compareBy<BufferedOkSource> { it.isLastResort }
+                                .thenByDescending { it.isStrict }
+                                .thenByDescending { it.maxQuality }
+                                .thenBy { it.orderIndex }
+                        )
 
                         // Revisamos en orden de prioridad solo hasta juntar 2 copias con audio confirmado
                         // para no saturar ok.ru con peticiones simultáneas.
@@ -4271,10 +4264,11 @@ class CatalogoGeneralProvider(
                     fun emitOkRuCopies(entries: List<BufferedOkSource>) {
                         entries.forEach { entry ->
                             entry.subs.forEach(subtitleCallback)
-                            // Conservamos los enlaces HD (>= 720p) y adaptativos (M3U8/DASH) de cada copia
-                            // para que ExoPlayer tenga respaldo automático si un MP4 directo devuelve 403 (2004).
+                            // Conservamos los enlaces HD (>= 720p), la mejor calidad real de cada copia (incluso SD)
+                            // y los adaptativos (M3U8/DASH) para que ExoPlayer tenga respaldo si un MP4 da 403 (2004).
                             val preferred = entry.links.filter { link ->
                                 link.quality >= okRuMinSatisfactoryQuality ||
+                                    link.quality == entry.maxQuality ||
                                     link.type.name.equals("M3U8", ignoreCase = true) ||
                                     link.type.name.equals("DASH", ignoreCase = true) ||
                                     link.url.contains(".m3u8", ignoreCase = true) ||
